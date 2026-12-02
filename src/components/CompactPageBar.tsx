@@ -62,9 +62,14 @@ const Bar = styled.div`
   gap: 12px;
   height: 36px;
   padding: 0 12px;
+  min-width: 0;
   border-bottom: 1px solid var(--pure-chrome-line);
-  background: light-dark(#ffffff, #1c1c1c);
+  background: var(--platform-colors-surface, light-dark(#ffffff, #1c1c1c));
   font-family: var(--platform-typography-font-family);
+  @media (pointer: coarse), (max-width: 768px) {
+    height: auto;
+    min-height: 44px;
+  }
 `
 
 const Names = styled.nav`
@@ -104,6 +109,9 @@ const Name = styled.button`
     color: var(--platform-colors-text);
     font-weight: 700;
   }
+  @media (pointer: coarse), (max-width: 768px) {
+    height: 44px;
+  }
 `
 
 const Said = styled.span`
@@ -130,5 +138,8 @@ const Action = styled.button`
   &:hover {
     text-decoration: underline;
     text-underline-offset: 2px;
+  }
+  @media (pointer: coarse), (max-width: 768px) {
+    min-height: 44px;
   }
 `

@@ -450,8 +450,16 @@ const Head = styled.div`
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
   padding: 14px 18px;
   border-bottom: 1px solid var(--platform-colors-border);
+
+  /* A narrow window wraps the lenses and tools onto more lines rather than clipping them. */
+  @media (max-width: 768px) {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding: 10px 12px;
+  }
 `
 const Title = styled.div`
   font-size: 15px;
@@ -485,6 +493,7 @@ const Chosen = styled.span`
 `
 const Lenses = styled.div`
   display: flex;
+  flex-wrap: wrap;
   gap: 2px;
 `
 const Lens = styled.button`
@@ -504,6 +513,9 @@ const Lens = styled.button`
     box-shadow: var(--p-chosen-edge);
     color: var(--platform-colors-text);
     font-weight: var(--platform-typography-font-weight-bold);
+  }
+  @media (pointer: coarse), (max-width: 768px) {
+    min-height: 44px;
   }
 `
 const GoalPick = styled.label`
@@ -539,6 +551,11 @@ const Find = styled.label`
     font-size: var(--platform-typography-font-size-sm);
     color: var(--platform-colors-text);
     width: 116px;
+    min-width: 0;
+  }
+  @media (pointer: coarse), (max-width: 768px) {
+    height: auto;
+    min-height: 44px;
   }
 `
 const Toggle = styled.button`
@@ -557,9 +574,14 @@ const Toggle = styled.button`
     box-shadow: var(--p-chosen-edge);
     font-weight: 600;
   }
+  @media (pointer: coarse), (max-width: 768px) {
+    height: auto;
+    min-height: 44px;
+  }
 `
 const Legend = styled.div`
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
   font-size: 12px;
   color: var(--platform-colors-text-secondary);

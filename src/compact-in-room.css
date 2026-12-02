@@ -131,3 +131,12 @@ html[data-held-in-room]:not(#_) body {
   color: inherit;
   font: inherit;
 }
+
+/* Sepia: the frame's warm sheet, ink and hairlines live in ui/look.ts (SiteLook); the held body's stays here. */
+html[data-held-in-room][data-platform-surface-palette='sepia']:not([data-platform-theme='dark']):not(#_) body,
+html[data-held-in-room][data-theme='sepia']:not([data-platform-theme='dark']):not(#_) body {
+  background: #fcf8ef !important;
+  color: #33260f;
+  --platform-colors-text: #33260f;
+  --platform-colors-text-secondary: #5a4a30;
+}

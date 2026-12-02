@@ -2314,6 +2314,16 @@ const chrome = (kind: string, extra: Record<string, string> = {}): Record<string
   ...extra,
 })
 
+/** Touch: on a coarse pointer or a narrow window a control is at least 44px to press. Desktop keeps its density. */
+const touchTarget = `
+  @media (pointer: coarse), (max-width: 768px) {
+    &&& { min-height: 44px; height: auto; }
+  }
+`
+
+/** Below 768px the board stacks: page list, then the page, then the inspector, one column at full width. */
+const NARROW = '(max-width: 768px)'
+
 const PagesStripHead = styled.div`
   display: flex;
   align-items: center;
@@ -2350,6 +2360,7 @@ const PageTreeBtn = styled.button`
   text-align: left;
   cursor: pointer;
   font: inherit;
+  ${touchTarget}
 `
 
 const PageTreeTitle = styled.span`
@@ -2391,6 +2402,9 @@ const MiniIconBtn = styled.button`
     opacity: 0.35;
     cursor: default;
   }
+  @media (pointer: coarse), (max-width: 768px) {
+    &&& { width: 44px; height: 44px; }
+  }
 `
 
 /** Site map on the left, the page in the middle, the inspector on the right: two platform sidebars. */
@@ -2401,20 +2415,52 @@ const Board = styled.div<{ $strip: boolean }>`
     $strip ? 'auto minmax(0, 1fr) auto' : 'minmax(0, 1fr) auto'};
   height: 100%;
   min-height: 0;
+  min-width: 0;
+
+  > * {
+    min-width: 0;
+  }
+
+  /* One column on a phone: the board scrolls, the page keeps a full-width stage of its own. */
+  @media ${NARROW} {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: auto;
+    align-content: start;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+`
+
+/** The page list and the inspector: side columns on a desk, full-width bands when stacked. */
+const narrowSidebar = `
+  @media ${NARROW} {
+    &&& {
+      width: auto;
+      min-width: 0;
+      max-width: none;
+      max-height: 45vh;
+      overflow-y: auto;
+    }
+  }
 `
 
 const Strip = styled.aside.attrs(chrome('sidebar'))`
   gap: 12px;
   padding: 12px var(--pure-chrome-inset) 16px;
+  min-width: 0;
+  ${narrowSidebar}
 `
 
 const Tabs = styled.div`
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 2px;
 `
 
 /** A 28px toolbar control; data-active marks the open tab. */
-const Tab = styled.button.attrs(chrome('toolbar-control'))``
+const Tab = styled.button.attrs(chrome('toolbar-control'))`
+  ${touchTarget}
+`
 
 
 
@@ -2552,6 +2598,14 @@ const Middle = styled.div`
   > [data-chrome='toolbar'] {
     margin: 0;
   }
+
+  /* Stacked on a phone: the page takes the full width and a stage tall enough to read it. */
+  @media ${NARROW} {
+    min-height: 78vh;
+    > * {
+      margin: 0 8px;
+    }
+  }
 `
 
 /** The one bar above the page: the platform's 36px editor toolbar. */
@@ -2565,11 +2619,25 @@ const Head = styled.div.attrs(chrome('toolbar'))`
     padding: 0 12px;
   }
   gap: 8px;
+  min-width: 0;
+
+  /* A narrow window wraps the tools onto more lines rather than clipping them. */
+  @media ${NARROW} {
+    &&& {
+      flex-wrap: wrap;
+      height: auto;
+      min-height: 36px;
+      padding: 4px 8px;
+      row-gap: 4px;
+      overflow: visible;
+    }
+  }
 `
 
 /** Every toolbar action is a raised plain button with its word. */
 const ToolbarButton = styled.button.attrs(chrome('toolbar-control'))`
   && { ${quiet} height: 26px; padding: 0 9px; font-family: inherit; font-weight: 500; }
+  ${touchTarget}
 `
 
 /** A hairline between the toolbar's status and its actions. */
@@ -2582,6 +2650,7 @@ const Sep = styled.span`
 
 const Sizes = styled.div`
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 4px;
 `
 
@@ -2598,6 +2667,7 @@ const SizeButton = styled.button<{ $on: boolean }>`
   box-shadow: ${props => (props.$on ? 'var(--p-chosen-edge)' : 'none')};
   color: var(--platform-colors-text);
   font-weight: ${props => (props.$on ? 600 : 400)};
+  ${touchTarget}
 `
 
 /** The grey margin around the design, so its edge and the stage both read. */
@@ -2612,6 +2682,11 @@ const Stage = styled.div`
   padding: ${STAGE_INSET}px;
   border-radius: 0;
   background: var(--site-stage, var(--pure-chrome-well));
+  min-width: 0;
+
+  @media ${NARROW} {
+    padding: 6px;
+  }
 `
 
 const StagePage = styled.div`
@@ -2642,20 +2717,26 @@ const BlankPage = styled.p`
 
 const Foot = styled.div`
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 `
 
 const StatusFoot = styled.div`
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 `
 
 /** The page's inspector: the platform's right sidebar. */
 const Rail = styled.aside.attrs(chrome('sidebar', { 'data-side': 'right' }))`
   gap: 12px;
   padding: 12px var(--pure-chrome-inset) 16px;
+  min-width: 0;
+  ${narrowSidebar}
 `
 
 const RailHead = styled.div`
@@ -2678,7 +2759,7 @@ const Input = styled.input.attrs(chrome('field'))``
 
 const Ops = styled.div`
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 `
 
@@ -2855,6 +2936,9 @@ const SendButton = styled.button`
     opacity: 0.5;
     cursor: default;
   }
+  @media (pointer: coarse), (max-width: 768px) {
+    &&& { width: 44px; height: 44px; }
+  }
 `
 
 const Hint = styled.span`
@@ -2895,6 +2979,7 @@ const SideButton = styled.button`
     color: var(--platform-colors-text);
     font-weight: var(--platform-typography-font-weight-bold);
   }
+  ${touchTarget}
 `
 /** Which side of the comparison a frame is. */
 const SideLabel = styled.div<{ $live?: boolean }>`
@@ -2939,6 +3024,7 @@ const quietStatus = `
   white-space: nowrap;
   cursor: pointer;
   &:hover { background: var(--pure-chrome-hover); }
+  ${touchTarget}
 `
 const DraftChip = styled.button.attrs(chrome('meta'))<{ $live: boolean }>`
   && { ${quietStatus} }
@@ -2991,6 +3077,7 @@ const GhostButton = styled.button`
   ${quiet}
   font-family: inherit;
   font-weight: 500;
+  ${touchTarget}
 `
 
 const ScopeButton = styled(GhostButton)`
@@ -3020,6 +3107,7 @@ const PrimaryButton = styled.button`
   ${primaryLook}
   padding: 0 14px;
   font-family: inherit;
+  ${touchTarget}
 `
 
 /** Says how honest the preview is, quietly; red only when it failed. */
@@ -3049,6 +3137,7 @@ const StatusAction = styled.button`
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+  ${touchTarget}
 `
 
 const HistoryRows = styled.div`
@@ -3098,8 +3187,10 @@ const SourceDrawer = styled.section`
 
 const SourceHead = styled.div`
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 `
 
 const SourceEditor = styled.textarea`
