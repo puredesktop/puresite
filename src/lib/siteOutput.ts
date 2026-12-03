@@ -10,6 +10,7 @@ import type { PublishService } from './publishServices'
 import { orderedPages, type SiteDocument } from './siteDocument'
 import { stableStringify } from './siteHash'
 import { llmsText, robotsText, sitemapXml } from './siteLenses'
+import { generateCmsSitemapXml, generateRssXml } from './cmsCollections'
 import { linkGraph, shipPage } from './siteLinks'
 
 export interface SiteOutputSnapshot {
@@ -62,7 +63,21 @@ export async function prepareSiteOutput(snapshot: SiteOutputSnapshot): Promise<P
   text(SITE_STYLESHEET, document.styles, 'text/css; charset=utf-8')
   text('llms.txt', llmsText(document, linkGraph(document)), 'text/plain; charset=utf-8')
   if (address) {
-    text('sitemap.xml', sitemapXml(document, address), 'application/xml; charset=utf-8')
+    const cms = document.manifest.cmsCollections
+    if (cms && cms.length > 0) {
+      text(
+        'sitemap.xml',
+        generateCmsSitemapXml(document, cms, address, { onlyEmittedPages: true }),
+        'application/xml; charset=utf-8',
+      )
+      text(
+        'rss.xml',
+        generateRssXml(document, cms, address, { onlyEmittedPages: true }),
+        'application/rss+xml; charset=utf-8',
+      )
+    } else {
+      text('sitemap.xml', sitemapXml(document, address), 'application/xml; charset=utf-8')
+    }
     text('robots.txt', robotsText(address), 'text/plain; charset=utf-8')
   }
   const provider = dataProviderFor(serviceId)
