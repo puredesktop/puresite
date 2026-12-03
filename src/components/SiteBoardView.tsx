@@ -82,6 +82,7 @@ import { requiredAssetNames } from '../lib/buildSite'
 import { primaryLook, quiet } from '../ui/look'
 import { APP_ACCENT, VIEWPORTS, type ViewportId } from '../constants'
 import { escapeHtml, urlPathFor, type SiteDocument, type SitePage } from '../lib/siteDocument'
+import { siteHash } from '../lib/siteHash'
 import type { AssetRole } from '../lib/assetNotes'
 import type { CheckFinding } from '../lib/buildSite'
 import { siteNeedsData, type Collection, type DataProvider } from '../lib/siteData'
@@ -256,7 +257,7 @@ export function SiteBoardView({
     collection: CmsCollection,
     options: { page: string; layout: CmsLayoutMode; itemSlug?: string; linkToDetailPages: boolean },
   ) => void
-  onGenerateCmsDetailPages?: (collection: CmsCollection) => void
+  onGenerateCmsDetailPages?: (collection: CmsCollection, options?: { overwrite?: boolean }) => void
   onApplyAutoFixIssue?: (issue: AutoFixIssue) => void
   onApplyAllAutoFixes?: (page: string, layoutReads?: Record<string, LayoutRead | null>) => void
   onMoveElement?: (page: string, path: string, direction: 'up' | 'down') => void
@@ -320,8 +321,23 @@ export function SiteBoardView({
   const [liveDataOpen, setLiveDataOpen] = useState(false)
   const [liveRefreshSummary, setLiveRefreshSummary] = useState<string | null>(null)
   const [internalCloudOpen, setInternalCloudOpen] = useState(false)
-  const [layoutReads, setLayoutReads] = useState<Record<string, LayoutRead | null>>({})
+  const [layoutReadState, setLayoutReadState] = useState<{
+    page: string
+    docHash: string
+    reads: Record<string, LayoutRead | null>
+  } | null>(null)
   const [checkingResponsive, setCheckingResponsive] = useState(false)
+  const responsiveCheckGenRef = useRef(0)
+  const currentDocHash = useMemo(() => siteHash(document), [document])
+  const layoutReads = useMemo<Record<string, LayoutRead | null>>(
+    () =>
+      layoutReadState &&
+      layoutReadState.page === selectedPage &&
+      layoutReadState.docHash === currentDocHash
+        ? layoutReadState.reads
+        : {},
+    [layoutReadState, selectedPage, currentDocHash],
+  )
   const cloudOpen = cloudShareOpen ?? internalCloudOpen
   const setCloudOpen = useCallback(
     (next: boolean) => {
@@ -2062,9 +2078,9 @@ export function SiteBoardView({
           collections={cmsCollections}
           onSaveCollections={handleSaveCmsCollections}
           onBindCollectionToPage={handleBindCmsCollection}
-          onGenerateDetailPages={collection => {
+          onGenerateDetailPages={(collection, options) => {
             if (onGenerateCmsDetailPages) {
-              onGenerateCmsDetailPages(collection)
+              onGenerateCmsDetailPages(collection, options)
             } else {
               onStatusMessage?.(`Generated ${collection.items.length} detail pages for "${collection.name}".`)
             }
@@ -2085,10 +2101,21 @@ export function SiteBoardView({
           onRunResponsiveCheck={
             onCheckResponsive
               ? () => {
+                  const gen = ++responsiveCheckGenRef.current
+                  const targetPage = selectedPage
+                  const targetHash = currentDocHash
                   setCheckingResponsive(true)
-                  void onCheckResponsive(selectedPage)
-                    .then(reads => setLayoutReads(reads))
-                    .finally(() => setCheckingResponsive(false))
+                  void onCheckResponsive(targetPage)
+                    .then(reads => {
+                      if (responsiveCheckGenRef.current === gen) {
+                        setLayoutReadState({ page: targetPage, docHash: targetHash, reads })
+                      }
+                    })
+                    .finally(() => {
+                      if (responsiveCheckGenRef.current === gen) {
+                        setCheckingResponsive(false)
+                      }
+                    })
                 }
               : undefined
           }

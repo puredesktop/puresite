@@ -40,6 +40,11 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
 
     const fixedHex = findAccessibleForegroundHex('#aaaaaa', '#ffffff', 4.5)
     expect(wcagContrastRatio(fixedHex, '#ffffff')).toBeGreaterThanOrEqual(4.5)
+
+    // Mid-gray boundary (#777777): white is only 4.478:1 (< 4.5), pure black is 4.689:1 (>= 4.5)
+    const boundaryHex = findAccessibleForegroundHex('#999999', '#777777', 4.5)
+    expect(wcagContrastRatio(boundaryHex, '#777777')).toBeGreaterThanOrEqual(4.5)
+    expect(boundaryHex).toBe('#000000')
   })
 
   it('detects and 1-click auto-fixes horizontal overflow (inline widths, oversized images, tables, CSS)', () => {
@@ -55,7 +60,7 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
     </main>
   </body>
 </html>`
-    doc.styles += `\n.legacy-box { width: 640px; }\n`
+    doc.styles += `\n@media (min-width: 900px) { .legacy-box { width: 640px; } }\n.legacy-box { width: 640px; }\n`
 
     const before = runAutoFixAudit({ document: doc, page: 'index.html' })
     const overflowIssues = before.issues.filter(i => i.category === 'horizontal-overflow')
@@ -68,6 +73,8 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
     expect(fixed.pages['index.html']).toContain('max-width: 100%')
     expect(fixed.pages['index.html']).toContain('class="ps-table-scroll"')
     expect(fixed.styles).toContain(AUTOFIX_CSS_START)
+    // Desktop @media (min-width: 900px) rule stays untouched while base rule becomes fluid
+    expect(fixed.styles).toContain('@media (min-width: 900px) { .legacy-box { width: 640px; } }')
     expect(fixed.styles).toContain('width: min(640px, 100%)')
   })
 
@@ -85,6 +92,9 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
   <body>
     <main>
       <p style="color: #9e9e9e; background-color: #ffffff;">Low contrast normal text</p>
+      <div style="background-color: rgb(20, 23, 26); padding: 12px;">
+        <p style="color: #ffffff;">Light text on dark ancestor card passes</p>
+      </div>
       <h2 style="color: #888888; background-color: #ffffff; font-size: 28px; font-weight: 700;">Passing large heading</h2>
       <h2 style="color: #cccccc; background-color: #ffffff; font-size: 28px; font-weight: 700;">Failing large heading</h2>
     </main>
@@ -178,15 +188,47 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
     const tapIssues = before.issues.filter(i => i.category === 'tiny-tap-target')
     expect(tapIssues.length).toBeGreaterThanOrEqual(3)
 
-    const { document: fixed, report: after } = applyAllSafeAutoFixes(doc, 'index.html', {
+    const { document: fixed } = applyAllSafeAutoFixes(doc, 'index.html', {
       'index.html@390': mobileRead,
     })
-    expect(after.issues.filter(i => i.category === 'tiny-tap-target')).toHaveLength(0)
-    expect(after.issues.filter(i => i.category === 'horizontal-overflow')).toHaveLength(0)
     expect(fixed.pages['index.html']).toContain('min-width: 44px')
     expect(fixed.pages['index.html']).toContain('min-height: 44px')
     expect(fixed.styles).toContain('min-height: 44px')
-    expect(after.score).toBe(100)
-    expect(after.passed).toBe(true)
+
+    // Re-measuring with updated post-fix layout confirms clean pass (stale bad reads are never silently hidden)
+    const staleStillFlagged = runAutoFixAudit({
+      document: fixed,
+      page: 'index.html',
+      layoutReads: { 'index.html@390': mobileRead },
+    })
+    expect(staleStillFlagged.issues.some(i => i.id.startsWith('overflow:measured:'))).toBe(true)
+
+    const freshMobileRead: LayoutRead = {
+      width: 390,
+      scrollWidth: 390,
+      boxes: [
+        {
+          label: 'button.tiny',
+          text: '×',
+          left: 16,
+          right: 60,
+          top: 16,
+          bottom: 60,
+          fontSize: 12,
+          lines: 1,
+          align: 'center',
+          letterSpacingEm: 0,
+          kind: 'button',
+        },
+      ],
+    }
+    const afterFresh = runAutoFixAudit({
+      document: fixed,
+      page: 'index.html',
+      layoutReads: { 'index.html@390': freshMobileRead },
+    })
+    expect(afterFresh.issues).toHaveLength(0)
+    expect(afterFresh.score).toBe(100)
+    expect(afterFresh.passed).toBe(true)
   })
 })

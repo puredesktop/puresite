@@ -56,6 +56,8 @@ export type AutoFixTarget =
   | {
       kind: 'css-overflow-rule'
       selectorHint: string
+      ruleStart: number
+      ruleEnd: number
     }
   | {
       kind: 'token-contrast'
@@ -252,7 +254,7 @@ export function findAccessibleForegroundHex(
     return rgbToHex(start)
   }
 
-  const darkAnchor: RgbColor = { r: 11, g: 13, b: 15 }
+  const darkAnchor: RgbColor = { r: 0, g: 0, b: 0 }
   const lightAnchor: RgbColor = { r: 255, g: 255, b: 255 }
   const darkMax = wcagContrastRatio(darkAnchor, bg)
   const lightMax = wcagContrastRatio(lightAnchor, bg)
@@ -261,24 +263,38 @@ export function findAccessibleForegroundHex(
   let lo = 0
   let hi = 1
   let best = anchor
-  for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < 24; i += 1) {
     const mid = (lo + hi) / 2
     const candidate: RgbColor = {
       r: start.r + (anchor.r - start.r) * mid,
       g: start.g + (anchor.g - start.g) * mid,
       b: start.b + (anchor.b - start.b) * mid,
     }
-    if (wcagContrastRatio(candidate, bg) >= targetRatio) {
-      best = candidate
+    const rounded: RgbColor = {
+      r: Math.round(candidate.r),
+      g: Math.round(candidate.g),
+      b: Math.round(candidate.b),
+    }
+    if (wcagContrastRatio(rounded, bg) >= targetRatio) {
+      best = rounded
       hi = mid
     } else {
       lo = mid
     }
   }
-  return rgbToHex(best)
+  const hex = rgbToHex(best)
+  if (wcagContrastRatio(hex, bg) >= minRatio) {
+    return hex
+  }
+  return rgbToHex(anchor)
 }
 
 // ── Deterministic Quote-Aware HTML Tag & Style Helpers ──────────────────────
+
+type InheritedBg =
+  | { kind: 'color'; rgb: RgbColor }
+  | { kind: 'unknown' }
+  | null
 
 interface MatchedTag {
   tagName: string
@@ -286,6 +302,24 @@ interface MatchedTag {
   start: number
   end: number
   occurrence: number
+  inheritedBg: InheritedBg
+}
+
+const VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+])
+
+const CSS_COLOR_TOKEN_RE =
+  /rgba?\(\s*\d{1,3}\s*[, ]\s*\d{1,3}\s*[, ]\s*\d{1,3}(?:\s*[,/]\s*[0-9.]+)?\s*\)|#[0-9a-f]{6}\b|#[0-9a-f]{3}\b|\b(?:black|white|gray|grey|silver|lightgray|lightgrey|darkgray|darkgrey|red|green|blue|yellow|orange|purple|navy|teal)\b/i
+
+function parseBgFromDecls(decls: Map<string, string>): InheritedBg {
+  const rawBg = decls.get('background-color') ?? decls.get('background')
+  if (!rawBg) return null
+  if (/(?:gradient\(|url\(|var\()/i.test(rawBg)) return { kind: 'unknown' }
+  const token = CSS_COLOR_TOKEN_RE.exec(rawBg)
+  if (!token) return { kind: 'unknown' }
+  const rgb = parseColorToRgb(token[0])
+  return rgb ? { kind: 'color', rgb } : { kind: 'unknown' }
 }
 
 function getAttr(tag: string, name: string): string | null {
@@ -331,22 +365,49 @@ function setTagAttribute(tag: string, name: string, value: string): string {
 function scanOpenTags(html: string): MatchedTag[] {
   const tags: MatchedTag[] = []
   const counts = new Map<string, number>()
-  // Skip HTML comments and <script>/<style> bodies so we only inspect real open tags
+  const stack: Array<{ tagName: string; bg: InheritedBg }> = []
+
+  const effectiveAncestorBg = (): InheritedBg => {
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      if (stack[i]!.bg !== null) return stack[i]!.bg
+    }
+    return null
+  }
+
+  // Skip HTML comments and <script>/<style> bodies while tracking open/close tags for inherited inline bg
   const tokenRe =
-    /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<([a-z][a-z0-9-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi
+    /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<(\/?)([a-z][a-z0-9-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi
   let m: RegExpExecArray | null
   while ((m = tokenRe.exec(html)) !== null) {
-    if (!m[1]) continue
-    const tagName = m[1].toLowerCase()
+    if (!m[2]) continue
+    const isClosing = m[1] === '/'
+    const tagName = m[2].toLowerCase()
+    if (isClosing) {
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        if (stack[i]!.tagName === tagName) {
+          stack.splice(i, 1)
+          break
+        }
+      }
+      continue
+    }
     const occ = counts.get(tagName) ?? 0
     counts.set(tagName, occ + 1)
+    const selfClosing = /\/\s*>$/.test(m[0]) || VOID_TAGS.has(tagName)
+    const decls = parseStyleDeclarations(getAttr(m[0], 'style') ?? '')
+    const ownBg = parseBgFromDecls(decls)
+    const inheritedBg = ownBg ?? effectiveAncestorBg()
     tags.push({
       tagName,
       full: m[0],
       start: m.index,
       end: m.index + m[0].length,
       occurrence: occ,
+      inheritedBg,
     })
+    if (!selfClosing) {
+      stack.push({ tagName, bg: ownBg })
+    }
   }
   return tags
 }
@@ -409,10 +470,6 @@ function suggestAltText(imgTag: string, surroundingHtml: string): string {
 
 // ── Audit Scanner ───────────────────────────────────────────────────────────
 
-function hasResponsiveOverflowCss(css: string): boolean {
-  return css.includes(AUTOFIX_CSS_START) && css.includes('overflow-x: auto')
-}
-
 function findUnwrappedTables(html: string): Array<{ occurrence: number; start: number; end: number; snippet: string }> {
   const results: Array<{ occurrence: number; start: number; end: number; snippet: string }> = []
   const tableRe = /<table\b((?:[^>"']|"[^"]*"|'[^']*')*)>[\s\S]*?<\/table>/gi
@@ -441,23 +498,173 @@ function findUnwrappedTables(html: string): Array<{ occurrence: number; start: n
   return results
 }
 
-function findOversizedCssRules(css: string): Array<{ selector: string; widthPx: number }> {
-  // Strip comments and @media (min-width: ...) blocks where desktop widths are intentional
-  const cleaned = css
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/@media\s*\(\s*min-width\s*:[^)]+\)\s*\{(?:[^{}]*|\{[^{}]*\})*\}/gi, '')
-  const findings: Array<{ selector: string; widthPx: number }> = []
-  const ruleRe = /([^{}@]+)\{([^{}]+)\}/g
-  let m: RegExpExecArray | null
-  while ((m = ruleRe.exec(cleaned)) !== null) {
-    const selector = m[1]!.trim()
-    const body = m[2]!
-    if (!selector || selector.startsWith(':root')) continue
-    const widthMatch = /(?:^|;)\s*(?:min-)?width\s*:\s*(\d+(?:\.\d+)?)px\b/i.exec(body)
+interface ScannedCssRule {
+  selector: string
+  body: string
+  ruleStart: number
+  bodyStart: number
+  bodyEnd: number
+  ruleEnd: number
+}
+
+/**
+ * Scan CSS rules outside desktop `@media (min-width: ...)` blocks, returning exact
+ * character offsets in the original stylesheet so fixes never rewrite desktop media rules.
+ */
+function scanNonDesktopCssRules(css: string): ScannedCssRule[] {
+  const rules: ScannedCssRule[] = []
+  const len = css.length
+  let i = 0
+  // Stack of enclosing at-rules; true when inside a `@media (min-width: ...)` desktop block
+  const atStack: boolean[] = []
+
+  const skipComment = () => {
+    if (css[i] === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2)
+      i = end === -1 ? len : end + 2
+      return true
+    }
+    return false
+  }
+
+  const skipWhitespaceAndComments = () => {
+    while (i < len) {
+      if (/\s/.test(css[i]!)) {
+        i += 1
+      } else if (!skipComment()) {
+        break
+      }
+    }
+  }
+
+  while (i < len) {
+    skipWhitespaceAndComments()
+    if (i >= len) break
+    if (css[i] === '}') {
+      atStack.pop()
+      i += 1
+      continue
+    }
+
+    const ruleStart = i
+    let headerEnd = i
+    let quote: string | null = null
+    while (i < len) {
+      const ch = css[i]!
+      if (quote) {
+        if (ch === '\\') {
+          i += 2
+          continue
+        }
+        if (ch === quote) quote = null
+        i += 1
+        continue
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch
+        i += 1
+        continue
+      }
+      if (skipComment()) continue
+      if (ch === '{' || ch === ';' || ch === '}') {
+        headerEnd = i
+        break
+      }
+      i += 1
+    }
+
+    if (i >= len) break
+    const delim = css[i]!
+    const header = css.slice(ruleStart, headerEnd).replace(/\/\*[\s\S]*?\*\//g, '').trim()
+    if (delim === ';') {
+      i += 1
+      continue
+    }
+    if (delim === '}') {
+      atStack.pop()
+      i += 1
+      continue
+    }
+
+    // delim === '{'
+    if (header.startsWith('@')) {
+      const isDesktopMinWidth = /^@media\b[^;]*\(\s*min-width\s*:/i.test(header)
+      const isNestedAt = /^@(?:media|supports|layer|container)\b/i.test(header)
+      if (isNestedAt) {
+        atStack.push(isDesktopMinWidth)
+        i += 1
+        continue
+      }
+      // Non-nested at-rule like @font-face / @keyframes: skip balanced braces
+      let depth = 1
+      i += 1
+      while (i < len && depth > 0) {
+        if (skipComment()) continue
+        if (css[i] === '{') depth += 1
+        else if (css[i] === '}') depth -= 1
+        i += 1
+      }
+      continue
+    }
+
+    const bodyStart = i + 1
+    let depth = 1
+    i += 1
+    quote = null
+    while (i < len && depth > 0) {
+      const ch = css[i]!
+      if (quote) {
+        if (ch === '\\') {
+          i += 2
+          continue
+        }
+        if (ch === quote) quote = null
+        i += 1
+        continue
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch
+        i += 1
+        continue
+      }
+      if (skipComment()) continue
+      if (ch === '{') depth += 1
+      else if (ch === '}') depth -= 1
+      i += 1
+    }
+    const bodyEnd = i - 1
+    const ruleEnd = i
+    const inDesktopMedia = atStack.some(Boolean)
+    if (!inDesktopMedia && header && !header.startsWith(':root')) {
+      rules.push({
+        selector: header.slice(0, 80),
+        body: css.slice(bodyStart, bodyEnd),
+        ruleStart,
+        bodyStart,
+        bodyEnd,
+        ruleEnd,
+      })
+    }
+  }
+  return rules
+}
+
+function findOversizedCssRules(
+  css: string,
+): Array<{ selector: string; widthPx: number; ruleStart: number; ruleEnd: number }> {
+  const findings: Array<{ selector: string; widthPx: number; ruleStart: number; ruleEnd: number }> = []
+  for (const rule of scanNonDesktopCssRules(css)) {
+    const cleanBody = rule.body.replace(/\/\*[\s\S]*?\*\//g, '')
+    const widthMatch = /(?:^|;)\s*(?:min-)?width\s*:\s*(\d+(?:\.\d+)?)px\b/i.exec(cleanBody)
     if (!widthMatch) continue
     const px = Number(widthMatch[1])
-    if (px > 360 && !/max-width\s*:\s*100%/i.test(body)) {
-      findings.push({ selector: selector.slice(0, 60), widthPx: px })
+    if (px > 360 && !/max-width\s*:\s*100%/i.test(cleanBody)) {
+      findings.push({
+        selector: rule.selector,
+        widthPx: px,
+        ruleStart: rule.ruleStart,
+        ruleEnd: rule.ruleEnd,
+      })
     }
   }
   return findings
@@ -545,7 +752,7 @@ export function runAutoFixAudit(input: {
 
   for (const rule of findOversizedCssRules(styles)) {
     issues.push({
-      id: `overflow:css:${rule.selector}`,
+      id: `overflow:css:${rule.selector}:${rule.ruleStart}`,
       category: 'horizontal-overflow',
       viewport: rule.widthPx > 1280 ? 'both' : 'mobile-390',
       severity: 'error',
@@ -558,13 +765,15 @@ export function runAutoFixAudit(input: {
       target: {
         kind: 'css-overflow-rule',
         selectorHint: rule.selector,
+        ruleStart: rule.ruleStart,
+        ruleEnd: rule.ruleEnd,
       },
     })
   }
 
   for (const [label, read] of Object.entries(layoutReads)) {
     if (!read) continue
-    if (read.scrollWidth > read.width + 1 && !hasResponsiveOverflowCss(styles)) {
+    if (read.scrollWidth > read.width + 1) {
       issues.push({
         id: `overflow:measured:${label}`,
         category: 'horizontal-overflow',
@@ -573,7 +782,7 @@ export function runAutoFixAudit(input: {
         wcag: 'WCAG 1.4.10 Reflow (AA)',
         page,
         title: `Rendered page scrolls sideways (${Math.round(read.scrollWidth)}px in ${read.width}px frame)`,
-        detail: `Measured layout width exceeds ${read.width}px viewport. Apply responsive overflow containment rules.`,
+        detail: `Measured layout width exceeds ${read.width}px viewport. Apply responsive overflow containment rules and re-measure.`,
         fixLabel: 'Apply Overflow Guard',
         safeAutoFix: true,
         target: {
@@ -638,9 +847,11 @@ export function runAutoFixAudit(input: {
     const fgRgb = parseColorToRgb(rawFg)
     if (!fgRgb) continue
 
-    const rawBg = decls.get('background-color') ?? decls.get('background')
-    const bgTokenMatch = rawBg ? parseColorToRgb(rawBg.split(/\s+/)[0] ?? '') : null
-    const bgRgb = bgTokenMatch ?? parseColorToRgb(tokens.ground)
+    // Resolve effective background: own inline background -> inherited ancestor inline background -> site ground.
+    // If own or ancestor inline background is non-parseable (gradient/var/image), skip rather than guessing site ground.
+    if (tag.inheritedBg?.kind === 'unknown') continue
+    const bgRgb =
+      tag.inheritedBg?.kind === 'color' ? tag.inheritedBg.rgb : parseColorToRgb(tokens.ground)
     if (!bgRgb) continue
 
     const ratio = wcagContrastRatio(fgRgb, bgRgb)
@@ -655,6 +866,7 @@ export function runAutoFixAudit(input: {
 
     if (ratio < minRequired) {
       const suggestedHex = findAccessibleForegroundHex(fgRgb, bgRgb, minRequired)
+      const verifiedSafe = wcagContrastRatio(suggestedHex, bgRgb) >= minRequired
       issues.push({
         id: `contrast:inline:${page}:${tag.tagName}:${tag.occurrence}`,
         category: 'wcag-contrast',
@@ -666,7 +878,7 @@ export function runAutoFixAudit(input: {
         detail: `Inline text color ${rawFg} against ${rgbToHex(bgRgb)} fails WCAG 2.2 AA (${isLargeText ? 'large text' : 'normal text'}). Patch to ${suggestedHex}.`,
         snippet: tag.full.slice(0, 120),
         fixLabel: `Auto-Fix (${suggestedHex})`,
-        safeAutoFix: true,
+        safeAutoFix: verifiedSafe,
         target: {
           kind: 'html-inline-contrast',
           page,
@@ -781,7 +993,7 @@ export function runAutoFixAudit(input: {
     const tinyButtons = read.boxes.filter(
       b => b.kind === 'button' && (b.bottom - b.top < 43.5 || b.right - b.left < 43.5),
     )
-    if (tinyButtons.length && !(styles.includes(AUTOFIX_CSS_START) && styles.includes('min-height: 44px'))) {
+    if (tinyButtons.length) {
       const sample = tinyButtons[0]!
       const bw = Math.round(sample.right - sample.left)
       const bh = Math.round(sample.bottom - sample.top)
@@ -790,10 +1002,10 @@ export function runAutoFixAudit(input: {
         category: 'tiny-tap-target',
         viewport: 'mobile-390',
         severity: 'warning',
-        wcag: 'WCAG 2.5.8 Target Size (44×44px Mobile)',
+        wcag: 'WCAG 2.5.5 / Mobile 44×44px Touch Target',
         page,
         title: `${tinyButtons.length} mobile button${tinyButtons.length === 1 ? '' : 's'} measured under 44×44px (${bw}×${bh}px)`,
-        detail: 'Add mobile 44×44px touch-target sizing rules to styles/site.css so every button and link is easy to tap.',
+        detail: 'Add mobile 44×44px touch-target sizing rules to styles/site.css and re-measure at 390px.',
         fixLabel: 'Add 44px Touch Rules',
         safeAutoFix: true,
         target: {
@@ -887,23 +1099,28 @@ export function withAutoFixSafetyCss(css: string): string {
   return `${css.replace(/\s+$/, '')}\n\n${AUTOFIX_SAFETY_CSS}\n`
 }
 
-function patchCssOversizedRule(css: string, selectorHint: string): string {
-  const escaped = selectorHint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const re = new RegExp(`(${escaped}\\s*\\{)([^{}]+)(\\})`, 'i')
-  if (!re.test(css)) return withAutoFixSafetyCss(css)
-  const patched = css.replace(re, (_m, open: string, body: string, close: string) => {
-    let nextBody = body.replace(
-      /(min-)?width\s*:\s*(\d+(?:\.\d+)?)px/gi,
-      (_wm, minPrefix: string | undefined, px: string) => {
-        if (Number(px) <= 360) return _wm
-        return minPrefix ? 'min-width: 0; max-width: 100%' : `width: min(${px}px, 100%); max-width: 100%`
-      },
-    )
-    if (!/max-width\s*:\s*100%/i.test(nextBody)) {
-      nextBody = `${nextBody.trimEnd()}; max-width: 100%;`
-    }
-    return `${open}${nextBody}${close}`
-  })
+function patchCssOversizedRule(
+  css: string,
+  selectorHint: string,
+  ruleStart?: number,
+  ruleEnd?: number,
+): string {
+  const candidates = scanNonDesktopCssRules(css)
+  const target =
+    candidates.find(r => ruleStart !== undefined && r.ruleStart === ruleStart && r.ruleEnd === ruleEnd) ??
+    candidates.find(r => r.selector === selectorHint && /(?:^|;)\s*(?:min-)?width\s*:\s*(\d+(?:\.\d+)?)px\b/i.test(r.body))
+  if (!target) return withAutoFixSafetyCss(css)
+  let nextBody = target.body.replace(
+    /(min-)?width\s*:\s*(\d+(?:\.\d+)?)px/gi,
+    (_wm, minPrefix: string | undefined, px: string) => {
+      if (Number(px) <= 360) return _wm
+      return minPrefix ? 'min-width: 0; max-width: 100%' : `width: min(${px}px, 100%); max-width: 100%`
+    },
+  )
+  if (!/max-width\s*:\s*100%/i.test(nextBody)) {
+    nextBody = `${nextBody.trimEnd()}; max-width: 100%;`
+  }
+  const patched = `${css.slice(0, target.bodyStart)}${nextBody}${css.slice(target.bodyEnd)}`
   return withAutoFixSafetyCss(patched)
 }
 
@@ -956,7 +1173,12 @@ export function applyAutoFix(document: SiteDocument, issue: AutoFixIssue): SiteD
     case 'css-overflow-rule': {
       return {
         ...document,
-        styles: patchCssOversizedRule(document.styles, target.selectorHint),
+        styles: patchCssOversizedRule(
+          document.styles,
+          target.selectorHint,
+          target.ruleStart,
+          target.ruleEnd,
+        ),
       }
     }
 
@@ -1047,18 +1269,27 @@ export function applyAllSafeAutoFixes(
   let current = document
   let fixedCount = 0
   const maxPasses = 40
+  const attemptedMeasuredIds = new Set<string>()
 
   for (let pass = 0; pass < maxPasses; pass += 1) {
     const report = runAutoFixAudit({ document: current, page, layoutReads })
-    const nextFix = report.issues.find(i => i.safeAutoFix)
+    const nextFix = report.issues.find(
+      i => i.safeAutoFix && !attemptedMeasuredIds.has(i.id),
+    )
     if (!nextFix) {
       return { document: current, fixedCount, report }
+    }
+    if (nextFix.target.kind === 'css-mobile-safety') {
+      attemptedMeasuredIds.add(nextFix.id)
     }
     const updated = applyAutoFix(current, nextFix)
     if (
       updated.styles === current.styles &&
       updated.pages[page] === current.pages[page]
     ) {
+      if (nextFix.target.kind === 'css-mobile-safety') {
+        continue
+      }
       return { document: current, fixedCount, report }
     }
     current = updated

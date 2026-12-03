@@ -2992,7 +2992,7 @@ export function App(): React.ReactElement {
                 setStatus(`Bound "${collection.name}" (${options.layout}) onto ${options.page}.`)
               }
             }}
-            onGenerateCmsDetailPages={collection => {
+            onGenerateCmsDetailPages={(collection, options) => {
               const landed = applyDocument(current => {
                 const existing = current.manifest.cmsCollections ?? []
                 const merged = existing.some(c => c.id === collection.id)
@@ -3002,11 +3002,11 @@ export function App(): React.ReactElement {
                   ...current,
                   manifest: { ...current.manifest, cmsCollections: merged },
                 }
-                return generateCollectionDetailPages(withCms, collection)
+                return generateCollectionDetailPages(withCms, collection, options)
               })
               if (landed.ok) {
                 setStatus(
-                  `Generated ${collection.items.length} static detail page${collection.items.length === 1 ? '' : 's'} for "${collection.name}".`,
+                  `Generated static detail pages for "${collection.name}".`,
                 )
               }
             }}

@@ -136,29 +136,87 @@ export function sanitizeCmsUrl(raw: string): string {
   return trimmed
 }
 
+const ALLOWED_HTML_TAGS = new Set([
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'p', 'div', 'section', 'article', 'aside', 'header', 'footer', 'main', 'nav',
+  'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'hr', 'br',
+  'strong', 'em', 'b', 'i', 'small', 'span', 'time', 'a', 'img',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td', 'figure', 'figcaption',
+])
+
+const ALLOWED_HTML_ATTRS = new Set([
+  'class', 'id', 'href', 'src', 'alt', 'title', 'target', 'rel',
+  'loading', 'datetime', 'scope', 'role', 'aria-label',
+])
+
+const URL_HTML_ATTRS = new Set(['href', 'src', 'action', 'formaction'])
+
+function sanitizeTagAttributes(rawAttrs: string): string {
+  const safeAttrs: string[] = []
+  // Quote-aware attribute tokenizer: parses real attributes only, never re-scans inside values.
+  const attrRe = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+  let m: RegExpExecArray | null
+  while ((m = attrRe.exec(rawAttrs)) !== null) {
+    const name = m[1]!.toLowerCase()
+    if (name.startsWith('on') || name === 'srcdoc' || name === 'style') continue
+    const isAllowed = ALLOWED_HTML_ATTRS.has(name) || name.startsWith('data-cms-')
+    if (!isAllowed) continue
+
+    const rawVal = m[2] ?? m[3] ?? m[4]
+    if (rawVal === undefined) {
+      safeAttrs.push(name)
+      continue
+    }
+    // Decode basic HTML entities once before validating URL schemes so `&#106;avascript:` is caught.
+    const decodedVal = rawVal
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&')
+      .replace(/&#x([0-9a-f]+);?/gi, (_e, hex: string) => {
+        const cp = Number.parseInt(hex, 16)
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+      })
+      .replace(/&#(\d+);?/g, (_e, dec: string) => {
+        const cp = Number.parseInt(dec, 10)
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ''
+      })
+
+    if (URL_HTML_ATTRS.has(name)) {
+      const safeUrl = sanitizeCmsUrl(decodedVal)
+      if (!safeUrl) continue
+      safeAttrs.push(`${name}="${escapeHtml(safeUrl)}"`)
+      continue
+    }
+
+    safeAttrs.push(`${name}="${escapeHtml(decodedVal)}"`)
+  }
+  return safeAttrs.length ? ` ${safeAttrs.join(' ')}` : ''
+}
+
 /**
- * Defense-in-depth HTML sanitizer for rendered fragments: strips executable tags
- * (`script`, `iframe`, `object`, `embed`, `style`, `svg`, `math`), inline `on*`
- * event handlers, and unsafe `href`/`src`/`formaction` schemes.
+ * Defense-in-depth quote-aware allowlist HTML sanitizer for rendered fragments:
+ * strips executable tags (`script`, `iframe`, `object`, `embed`, `style`, `svg`, `math`),
+ * inline `on*` event handlers, and unsafe URL schemes without ever matching inside
+ * quoted attribute values (preventing attribute-quote breakout XSS).
  */
 export function sanitizeRenderedHtml(html: string): string {
   let out = html || ''
-  // Strip dangerous paired elements and their inner contents
+  // 1. Strip dangerous paired elements and their inner contents
   out = out.replace(/<(script|style|iframe|object|embed|svg|math|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
-  // Strip any self-closing or unclosed dangerous tags
-  out = out.replace(/<\/?(?:script|style|iframe|object|embed|svg|math|base|meta|link)\b[^>]*>/gi, '')
-  // Strip inline event handlers (onclick=, onerror=, onload=, etc.)
-  out = out.replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-  // Strip srcdoc attributes
-  out = out.replace(/\s+srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-  // Validate href / src / action / formaction URLs
+  // 2. Strip HTML comments
+  out = out.replace(/<!--[\s\S]*?-->/g, '')
+  // 3. Rebuild every remaining tag through a quote-aware allowlist tokenizer
   out = out.replace(
-    /\b(href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
-    (_match, attr: string, d: string | undefined, s: string | undefined, u: string | undefined) => {
-      const val = d ?? s ?? u ?? ''
-      const safe = sanitizeCmsUrl(val)
-      if (!safe) return `${attr.toLowerCase()}=""`
-      return `${attr.toLowerCase()}="${escapeHtml(safe)}"`
+    /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g,
+    (_full, closing: string, rawTag: string, rawAttrs: string, selfClose: string) => {
+      const tag = rawTag.toLowerCase()
+      if (!ALLOWED_HTML_TAGS.has(tag)) return ''
+      if (closing) return `</${tag}>`
+      const attrs = sanitizeTagAttributes(rawAttrs)
+      const voidTag = tag === 'img' || tag === 'hr' || tag === 'br'
+      return voidTag || selfClose ? `<${tag}${attrs} />` : `<${tag}${attrs}>`
     },
   )
   return out
@@ -181,25 +239,31 @@ function renderInlineMarkdown(raw: string): string {
     return `\u0000TOK${idx}\u0000`
   }
 
-  // Images: ![alt](url)
-  text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_m, altRaw: string, urlRaw: string) => {
-    const safeSrc = sanitizeCmsUrl(urlRaw)
-    if (!safeSrc) return escapeHtml(altRaw || '')
-    const alt = altRaw.trim() || 'Collection figure'
-    return stash(
-      `<img class="ps-cms-inline-img" src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}" loading="lazy" />`,
-    )
-  })
+  // Images: ![alt](url) — supports balanced parentheses in URLs
+  text = text.replace(
+    /!\[([^\]]*)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)(?:\s+"[^"]*")?\)/g,
+    (_m, altRaw: string, urlRaw: string) => {
+      const safeSrc = sanitizeCmsUrl(urlRaw)
+      if (!safeSrc) return escapeHtml(altRaw || '')
+      const alt = altRaw.trim() || 'Collection figure'
+      return stash(
+        `<img class="ps-cms-inline-img" src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}" loading="lazy" />`,
+      )
+    },
+  )
 
-  // Links: [label](url)
-  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_m, labelRaw: string, urlRaw: string) => {
-    const safeHref = sanitizeCmsUrl(urlRaw)
-    const safeLabel = escapeHtml(labelRaw.trim() || safeHref)
-    if (!safeHref) return stash(`<span>${safeLabel}</span>`)
-    const external = /^https?:\/\//i.test(safeHref)
-    const extra = external ? ' target="_blank" rel="noopener noreferrer"' : ''
-    return stash(`<a href="${escapeHtml(safeHref)}"${extra}>${safeLabel}</a>`)
-  })
+  // Links: [label](url) — supports balanced parentheses in URLs
+  text = text.replace(
+    /\[([^\]]+)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)(?:\s+"[^"]*")?\)/g,
+    (_m, labelRaw: string, urlRaw: string) => {
+      const safeHref = sanitizeCmsUrl(urlRaw)
+      const safeLabel = escapeHtml(labelRaw.trim() || safeHref)
+      if (!safeHref) return stash(`<span>${safeLabel}</span>`)
+      const external = /^https?:\/\//i.test(safeHref)
+      const extra = external ? ' target="_blank" rel="noopener noreferrer"' : ''
+      return stash(`<a href="${escapeHtml(safeHref)}"${extra}>${safeLabel}</a>`)
+    },
+  )
 
   // Escape remaining plain text
   text = escapeHtml(text)
@@ -946,6 +1010,7 @@ export function importCollectionJson(
       items: [],
     }
     const rawItems = Array.isArray(obj.items) ? obj.items : []
+    const importedItems: CmsItem[] = []
     let count = 0
     for (const rawEntry of rawItems) {
       if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
@@ -959,18 +1024,23 @@ export function importCollectionJson(
         itemFields[field.key] = coerceFieldValue(field.type, rawItemFields[field.key])
       }
       const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : `Item ${count + 1}`
-      col = upsertCmsItem(col, {
+      const publishedAt =
+        typeof entry.publishedAt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(entry.publishedAt)
+          ? entry.publishedAt.slice(0, 10)
+          : new Date().toISOString().slice(0, 10)
+      // Preserve saved item ordering across manifest serialize/parse round-trips.
+      importedItems.push({
         id: typeof entry.id === 'string' && entry.id ? entry.id : `${slug}-${count + 1}`,
         slug: slugifyCmsKey(typeof entry.slug === 'string' ? entry.slug : title, `item-${count + 1}`),
         title,
-        publishedAt:
-          typeof entry.publishedAt === 'string' ? entry.publishedAt : new Date().toISOString().slice(0, 10),
-        summary: typeof entry.summary === 'string' ? entry.summary : '',
+        publishedAt,
+        summary: typeof entry.summary === 'string' ? entry.summary.trim() : '',
         body: typeof entry.body === 'string' ? entry.body : '',
         fields: itemFields,
       })
       count += 1
     }
+    col = { ...col, items: importedItems }
     return { collection: col, importedCount: count }
   }
 
@@ -1077,7 +1147,7 @@ ${bodyHtml}
   if (layout === 'list') {
     const rows = items
       .map(item => {
-        const detailHref = linkToDetailPages ? `${collection.slug}/${item.slug}.html` : `#${collection.slug}-${item.slug}`
+        const detailHref = linkToDetailPages ? `/${collection.slug}/${item.slug}.html` : `#${collection.slug}-${item.slug}`
         const metaBits = collection.fields
           .filter(f => f.type === 'text' || f.type === 'number' || f.type === 'tags')
           .slice(0, 3)
@@ -1112,7 +1182,7 @@ ${rows || '      <li class="ps-cms-empty">No entries yet.</li>'}
   // Default: cards grid
   const cards = items
     .map(item => {
-      const detailHref = linkToDetailPages ? `${collection.slug}/${item.slug}.html` : `#${collection.slug}-${item.slug}`
+      const detailHref = linkToDetailPages ? `/${collection.slug}/${item.slug}.html` : `#${collection.slug}-${item.slug}`
       const metaBits = collection.fields
         .filter(f => f.type !== 'markdown' && f.type !== 'url')
         .slice(0, 4)
@@ -1358,15 +1428,51 @@ export function bindCollectionToPage(
   }
 }
 
+export interface DetailPageConflictSummary {
+  existingPaths: string[]
+  duplicateSlugs: string[]
+}
+
+export function previewCollectionDetailPageConflicts(
+  document: SiteDocument,
+  collection: CmsCollection,
+): DetailPageConflictSummary {
+  const existingPaths: string[] = []
+  const duplicateSlugs: string[] = []
+  const seen = new Set<string>()
+  for (const item of collection.items) {
+    const slug = slugifyCmsKey(item.slug || item.title, 'entry')
+    if (seen.has(slug)) {
+      if (!duplicateSlugs.includes(slug)) duplicateSlugs.push(slug)
+      continue
+    }
+    seen.add(slug)
+    const pagePath = `${collection.slug}/${slug}.html`
+    if (Object.hasOwn(document.pages, pagePath)) {
+      existingPaths.push(pagePath)
+    }
+  }
+  return { existingPaths, duplicateSlugs }
+}
+
 export function generateCollectionDetailPages(
   document: SiteDocument,
   collection: CmsCollection,
+  options: { overwrite?: boolean } = {},
 ): SiteDocument {
+  const { overwrite = false } = options
   const nextPages = { ...document.pages }
   const nextManifestPages = [...document.manifest.pages]
+  const seenSlugs = new Set<string>()
 
   for (const item of collection.items) {
-    const pagePath = `${collection.slug}/${item.slug}.html`
+    const slug = slugifyCmsKey(item.slug || item.title, 'entry')
+    if (seenSlugs.has(slug)) continue
+    seenSlugs.add(slug)
+    const pagePath = `${collection.slug}/${slug}.html`
+    if (!overwrite && Object.hasOwn(document.pages, pagePath)) {
+      continue
+    }
     const up = relativePrefix(pagePath)
     const base = starterPageHtml(`${item.title} · ${collection.name}`, pagePath)
     const detailSection = renderCollectionSectionHtml(collection, {
@@ -1376,7 +1482,8 @@ export function generateCollectionDetailPages(
     const backLink = `<p class="ps-cms-back"><a class="ps-cms-link" href="${up}index.html">← Back to ${escapeHtml(document.title || 'Home')}</a></p>`
     const fullHtml = base.replace(
       /<main class="page">[\s\S]*?<\/main>/i,
-      () => `<main class="page">\n      ${backLink}\n      <h1>${escapeHtml(item.title)}</h1>\n${detailSection}\n    </main>`,
+      () =>
+        `<main class="page" data-cms-generated="${escapeHtml(collection.slug)}">\n      ${backLink}\n      <h1>${escapeHtml(item.title)}</h1>\n${detailSection}\n    </main>`,
     )
     nextPages[pagePath] = fullHtml
     if (!nextManifestPages.includes(pagePath)) {
@@ -1397,10 +1504,10 @@ export function generateCollectionDetailPages(
 
 // ── Static RSS 2.0 & Sitemap 0.9 XML Generation ─────────────────────────────
 
-/** Strict XML 1.0 character escaping + illegal control character stripping. */
+/** Strict XML 1.0 character escaping + illegal control/non-character stripping. */
 export function escapeXmlStrict(value: string): string {
   return String(value ?? '')
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -1424,11 +1531,36 @@ function toRfc822Date(isoDate: string): string {
   return Number.isNaN(parsed.getTime()) ? new Date(0).toUTCString() : parsed.toUTCString()
 }
 
+function resolveCmsItemPublicUrl(
+  document: SiteDocument,
+  collection: CmsCollection,
+  item: CmsItem,
+  root: string,
+  onlyEmittedPages: boolean,
+): string | null {
+  const detailPath = `${collection.slug}/${item.slug}.html`
+  if (Object.hasOwn(document.pages, detailPath)) {
+    return `${root}/${encodeURIComponent(collection.slug)}/${encodeURIComponent(item.slug)}.html`
+  }
+  // Check if any shipped page binds this collection section
+  const marker = `data-cms-collection="${escapeHtml(collection.slug)}"`
+  for (const [pagePath, html] of Object.entries(document.pages)) {
+    if (pagePath.toLowerCase() === '404.html') continue
+    if (html.includes(marker)) {
+      return `${root}${urlPathFor(pagePath)}#${encodeURIComponent(`${collection.slug}-${item.slug}`)}`
+    }
+  }
+  if (onlyEmittedPages) return null
+  return `${root}/${encodeURIComponent(collection.slug)}/${encodeURIComponent(item.slug)}.html`
+}
+
 export function generateRssXml(
   document: SiteDocument,
   collections: readonly CmsCollection[],
   baseUrl: string,
+  options: { onlyEmittedPages?: boolean } = {},
 ): string {
+  const { onlyEmittedPages = false } = options
   const root = cleanFeedBaseUrl(baseUrl)
   const channelTitle = escapeXmlStrict(document.title || document.manifest.title || 'PureSite')
   const channelDesc = escapeXmlStrict(
@@ -1438,17 +1570,19 @@ export function generateRssXml(
 
   const entries = collections
     .flatMap(collection =>
-      collection.items.map(item => ({
-        collection,
-        item,
-        sortKey: item.publishedAt || '1970-01-01',
-      })),
+      collection.items
+        .map(item => {
+          const link = resolveCmsItemPublicUrl(document, collection, item, root, onlyEmittedPages)
+          return link
+            ? { collection, item, link, sortKey: item.publishedAt || '1970-01-01' }
+            : null
+        })
+        .filter((e): e is NonNullable<typeof e> => e !== null),
     )
     .sort((a, b) => b.sortKey.localeCompare(a.sortKey))
 
   const itemsXml = entries
-    .map(({ collection, item }) => {
-      const link = `${root}/${encodeURIComponent(collection.slug)}/${encodeURIComponent(item.slug)}.html`
+    .map(({ collection, item, link }) => {
       const descText = item.summary || item.body.replace(/\s+/g, ' ').trim().slice(0, 240)
       const tags = Array.isArray(item.fields.tags) ? item.fields.tags : []
       const categories = [collection.name, ...tags]
@@ -1484,28 +1618,44 @@ export function generateCmsSitemapXml(
   document: SiteDocument,
   collections: readonly CmsCollection[],
   baseUrl: string,
+  options: { onlyEmittedPages?: boolean } = {},
 ): string {
+  const { onlyEmittedPages = false } = options
   const root = cleanFeedBaseUrl(baseUrl)
   const seen = new Set<string>()
   const entries: string[] = []
+
+  // Index pages first (attaching lastmod if a page corresponds to a CMS detail page)
+  const detailLastmod = new Map<string, string>()
+  for (const collection of collections) {
+    for (const item of collection.items) {
+      if (/^\d{4}-\d{2}-\d{2}/.test(item.publishedAt)) {
+        detailLastmod.set(`${collection.slug}/${item.slug}.html`, item.publishedAt.slice(0, 10))
+      }
+    }
+  }
 
   for (const page of Object.keys(document.pages)) {
     if (page.toLowerCase() === '404.html') continue
     const loc = `${root}${urlPathFor(page)}`
     if (seen.has(loc)) continue
     seen.add(loc)
-    entries.push(`  <url>\n    <loc>${escapeXmlStrict(loc)}</loc>\n  </url>`)
+    const lm = detailLastmod.get(page)
+    const lastmod = lm ? `\n    <lastmod>${escapeXmlStrict(lm)}</lastmod>` : ''
+    entries.push(`  <url>\n    <loc>${escapeXmlStrict(loc)}</loc>${lastmod}\n  </url>`)
   }
 
-  for (const collection of collections) {
-    for (const item of collection.items) {
-      const loc = `${root}/${encodeURIComponent(collection.slug)}/${encodeURIComponent(item.slug)}.html`
-      if (seen.has(loc)) continue
-      seen.add(loc)
-      const lastmod = /^\d{4}-\d{2}-\d{2}/.test(item.publishedAt)
-        ? `\n    <lastmod>${escapeXmlStrict(item.publishedAt.slice(0, 10))}</lastmod>`
-        : ''
-      entries.push(`  <url>\n    <loc>${escapeXmlStrict(loc)}</loc>${lastmod}\n  </url>`)
+  if (!onlyEmittedPages) {
+    for (const collection of collections) {
+      for (const item of collection.items) {
+        const loc = `${root}/${encodeURIComponent(collection.slug)}/${encodeURIComponent(item.slug)}.html`
+        if (seen.has(loc)) continue
+        seen.add(loc)
+        const lastmod = /^\d{4}-\d{2}-\d{2}/.test(item.publishedAt)
+          ? `\n    <lastmod>${escapeXmlStrict(item.publishedAt.slice(0, 10))}</lastmod>`
+          : ''
+        entries.push(`  <url>\n    <loc>${escapeXmlStrict(loc)}</loc>${lastmod}\n  </url>`)
+      }
     }
   }
 

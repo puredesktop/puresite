@@ -65,8 +65,16 @@ export async function prepareSiteOutput(snapshot: SiteOutputSnapshot): Promise<P
   if (address) {
     const cms = document.manifest.cmsCollections
     if (cms && cms.length > 0) {
-      text('sitemap.xml', generateCmsSitemapXml(document, cms, address), 'application/xml; charset=utf-8')
-      text('rss.xml', generateRssXml(document, cms, address), 'application/rss+xml; charset=utf-8')
+      text(
+        'sitemap.xml',
+        generateCmsSitemapXml(document, cms, address, { onlyEmittedPages: true }),
+        'application/xml; charset=utf-8',
+      )
+      text(
+        'rss.xml',
+        generateRssXml(document, cms, address, { onlyEmittedPages: true }),
+        'application/rss+xml; charset=utf-8',
+      )
     } else {
       text('sitemap.xml', sitemapXml(document, address), 'application/xml; charset=utf-8')
     }

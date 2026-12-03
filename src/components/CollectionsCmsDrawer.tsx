@@ -23,6 +23,7 @@ import {
   importCollectionJson,
   itemToMarkdownDocument,
   parseMarkdownDocument,
+  previewCollectionDetailPageConflicts,
   removeCmsField,
   renderCollectionSectionHtml,
   renderSafeMarkdown,
@@ -109,7 +110,7 @@ export function CollectionsCmsDrawer({
     collection: CmsCollection,
     options: { page: string; layout: CmsLayoutMode; itemSlug?: string; linkToDetailPages: boolean },
   ) => void
-  onGenerateDetailPages: (collection: CmsCollection) => void
+  onGenerateDetailPages: (collection: CmsCollection, options?: { overwrite?: boolean }) => void
   onClose: () => void
 }): React.ReactElement | null {
   const [activeCollectionId, setActiveCollectionId] = useState<string>(collections[0]?.id ?? '')
@@ -135,6 +136,7 @@ export function CollectionsCmsDrawer({
   const [bindLayout, setBindLayout] = useState<CmsLayoutMode>('cards')
   const [bindItemSlug, setBindItemSlug] = useState('')
   const [bindLinkDetails, setBindLinkDetails] = useState(false)
+  const [confirmOverwriteDetails, setConfirmOverwriteDetails] = useState(false)
 
   // Import / Export controls
   const [jsonInput, setJsonInput] = useState('')
@@ -972,7 +974,17 @@ export function CollectionsCmsDrawer({
                       <Btn
                         type="button"
                         disabled={activeCollection.items.length === 0}
-                        onClick={() => onGenerateDetailPages(activeCollection)}
+                        onClick={() => {
+                          const conflicts = previewCollectionDetailPageConflicts(
+                            document,
+                            activeCollection,
+                          )
+                          if (conflicts.existingPaths.length > 0) {
+                            setConfirmOverwriteDetails(true)
+                          } else {
+                            onGenerateDetailPages(activeCollection, { overwrite: false })
+                          }
+                        }}
                       >
                         Generate {activeCollection.items.length} Detail Page
                         {activeCollection.items.length === 1 ? '' : 's'}
@@ -985,6 +997,52 @@ export function CollectionsCmsDrawer({
                         />
                       </Btn>
                     </InlineGroup>
+
+                    {confirmOverwriteDetails ? (
+                      (() => {
+                        const conflicts = previewCollectionDetailPageConflicts(
+                          document,
+                          activeCollection,
+                        )
+                        return (
+                          <NoticeBox $kind="err" role="status">
+                            <span>
+                              {conflicts.existingPaths.length} detail page
+                              {conflicts.existingPaths.length === 1 ? '' : 's'} already exist (
+                              {conflicts.existingPaths.slice(0, 3).join(', ')}
+                              {conflicts.existingPaths.length > 3 ? '…' : ''}). Choose whether to
+                              skip or replace existing pages.
+                            </span>
+                            <InlineGroup style={{ marginTop: 8 }}>
+                              <Btn
+                                type="button"
+                                onClick={() => {
+                                  setConfirmOverwriteDetails(false)
+                                  onGenerateDetailPages(activeCollection, { overwrite: false })
+                                }}
+                              >
+                                Create new only
+                              </Btn>
+                              <DangerBtn
+                                type="button"
+                                onClick={() => {
+                                  setConfirmOverwriteDetails(false)
+                                  onGenerateDetailPages(activeCollection, { overwrite: true })
+                                }}
+                              >
+                                Replace existing
+                              </DangerBtn>
+                              <Btn
+                                type="button"
+                                onClick={() => setConfirmOverwriteDetails(false)}
+                              >
+                                Cancel
+                              </Btn>
+                            </InlineGroup>
+                          </NoticeBox>
+                        )
+                      })()
+                    ) : null}
 
                     <PreviewCard>
                       <SmallLabel>ESCAPED TEMPLATE HTML PREVIEW</SmallLabel>

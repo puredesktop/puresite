@@ -16,6 +16,7 @@ import {
   importCollectionJson,
   itemToMarkdownDocument,
   parseMarkdownDocument,
+  previewCollectionDetailPageConflicts,
   removeCmsField,
   renderCollectionSectionHtml,
   renderSafeMarkdown,
@@ -174,14 +175,16 @@ describe('Local Markdown / JSON Collections CMS', () => {
     const html = renderSafeMarkdown(hostileMd)
     expect(html).not.toMatch(/<script\b/i)
     expect(html).not.toMatch(/<svg\b/i)
-    expect(html).not.toMatch(/\sonerror\s*=/i)
-    expect(html).not.toMatch(/\sonload\s*=/i)
+    expect(html).not.toMatch(/<img\b/i)
     expect(html).not.toMatch(/javascript:/i)
+    // Raw HTML tags are escaped as inert text, never emitted as live elements
     expect(html).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;')
+    expect(html).toContain('&lt;img src=x onerror=&quot;alert(1)&quot; /&gt;')
     expect(html).toContain('<span>Click evil</span>')
+    expect(html).not.toContain('<span>Click evil</span>)')
     expect(html).toContain('href="https://example.org/ok"')
 
-    // Defense-in-depth HTML sanitizer
+    // Defense-in-depth HTML sanitizer & attribute-quote breakout regression test
     const dirty =
       '<div onclick="steal()"><script>evil()</script><a href="javascript:alert(1)">x</a><iframe src="https://x"></iframe><p>Safe</p></div>'
     const clean = sanitizeRenderedHtml(dirty)
@@ -190,6 +193,72 @@ describe('Local Markdown / JSON Collections CMS', () => {
     expect(clean).not.toMatch(/onclick/i)
     expect(clean).not.toMatch(/javascript:/i)
     expect(clean).toContain('<p>Safe</p>')
+
+    // Attribute-quote breakout via `src=` inside image alt text must never break out of `alt="..."`
+    const altBreakoutMd = '![diagram src=x onerror=alert(1)](https://example.org/pic.png)'
+    const altHtml = renderSafeMarkdown(altBreakoutMd)
+    expect(altHtml).toContain('alt="diagram src=x onerror=alert(1)"')
+    expect(altHtml).toContain('src="https://example.org/pic.png"')
+    // Ensure only the whitelisted attributes exist on the <img> tag (no injected onerror attribute outside alt)
+    const imgMatch = /<img\s+([^>]+)\/>/i.exec(altHtml)!
+    expect(imgMatch).not.toBeNull()
+    const withoutQuoted = imgMatch[1]!.replace(/"[^"]*"/g, '""')
+    expect(withoutQuoted).not.toMatch(/\bonerror\b/i)
+    expect(withoutQuoted.match(/\bsrc=/gi)).toHaveLength(1)
+  })
+
+  it('preserves item order on manifest roundtrip, guards detail-page collisions, and emits only shipped URLs', () => {
+    const base = createDefaultSiteDocument()
+    const blog = createStarterCmsCollections()[0]!
+    const originalSlugs = blog.items.map(i => i.slug)
+
+    const serialized = serializeSiteManifest({ ...base.manifest, cmsCollections: [blog] })
+    const parsed = parseSiteManifest(serialized)
+    expect(parsed.cmsCollections![0]!.items.map(i => i.slug)).toEqual(originalSlugs)
+
+    // Root-relative links work from nested pages
+    const nestedCards = renderCollectionSectionHtml(blog, {
+      layout: 'cards',
+      linkToDetailPages: true,
+    })
+    expect(nestedCards).toContain(`href="/blog/${originalSlugs[0]}.html"`)
+
+    // Existing custom page is NOT silently overwritten when overwrite is false
+    const withExisting: typeof base = {
+      ...base,
+      pages: {
+        ...base.pages,
+        [`blog/${originalSlugs[0]}.html`]: '<!DOCTYPE html><html lang="en"><body><main><h1>Hand-crafted</h1></main></body></html>',
+      },
+    }
+    const conflicts = previewCollectionDetailPageConflicts(withExisting, blog)
+    expect(conflicts.existingPaths).toEqual([`blog/${originalSlugs[0]}.html`])
+
+    const safeGen = generateCollectionDetailPages(withExisting, blog, { overwrite: false })
+    expect(safeGen.pages[`blog/${originalSlugs[0]}.html`]).toContain('Hand-crafted')
+    expect(safeGen.pages[`blog/${originalSlugs[1]}.html`]).toContain('data-cms-generated="blog"')
+
+    const overwriteGen = generateCollectionDetailPages(withExisting, blog, { overwrite: true })
+    expect(overwriteGen.pages[`blog/${originalSlugs[0]}.html`]).toContain('data-cms-generated="blog"')
+
+    // Publication mode (onlyEmittedPages: true) never advertises unemitted detail URLs
+    const unemittedSitemap = generateCmsSitemapXml(base, [blog], 'https://studio.example.org', {
+      onlyEmittedPages: true,
+    })
+    expect(unemittedSitemap).toContain('<loc>https://studio.example.org/</loc>')
+    expect(unemittedSitemap).not.toContain(`/blog/${originalSlugs[0]}.html`)
+
+    const emittedSitemap = generateCmsSitemapXml(overwriteGen, [blog], 'https://studio.example.org', {
+      onlyEmittedPages: true,
+    })
+    expect(emittedSitemap).toContain(`/blog/${originalSlugs[0]}.html`)
+
+    const unemittedRss = generateRssXml(base, [blog], 'https://studio.example.org', {
+      onlyEmittedPages: true,
+    })
+    expect(unemittedRss).not.toContain('<item>')
+
+    expect(escapeXmlStrict('ok\uFFFE\uFFFF')).toBe('ok')
   })
 
   it('binds cards, list, and detail views into PureSite pages idempotently and generates detail pages', () => {
