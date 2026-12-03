@@ -31,6 +31,7 @@ export function CommandPalette({
   onOpenWork,
   onAddPage,
   onInsertSection,
+  onOpenCollections,
   onOpenDesign,
   onOpenAudit,
   onOpenCloudShare,
@@ -49,6 +50,7 @@ export function CommandPalette({
   onOpenWork: () => void
   onAddPage: () => void
   onInsertSection?: () => void
+  onOpenCollections?: () => void
   onOpenDesign?: () => void
   onOpenAudit?: () => void
   onOpenCloudShare?: () => void
@@ -114,6 +116,15 @@ export function CommandPalette({
             label: 'Design Studio',
             detail: 'Edit colours, WCAG contrast, fonts, measure & presets',
             run: onOpenDesign,
+          }]
+        : []),
+      ...(onOpenCollections
+        ? [{
+            id: 'do:collections',
+            kind: 'do' as const,
+            label: 'Collections CMS',
+            detail: 'Local Markdown & JSON collections, page templates, RSS & sitemap',
+            run: onOpenCollections,
           }]
         : []),
       ...(onOpenAudit
@@ -235,6 +246,7 @@ export function CommandPalette({
     onOpenWork,
     onAddPage,
     onInsertSection,
+    onOpenCollections,
     onOpenDesign,
     onOpenAudit,
     onOpenCloudShare,

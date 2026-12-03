@@ -103,6 +103,11 @@ import {
 } from './lib/pages'
 import { insertSectionIntoPage, sectionById } from './lib/sectionLibrary'
 import { withDesignTokens, type DesignTokens } from './lib/designTokens'
+import {
+  bindCollectionToPage,
+  generateCollectionDetailPages,
+} from './lib/cmsCollections'
+import { applyAllSafeAutoFixes, applyAutoFix } from './lib/autoFixAudit'
 import { createSiteFromTemplate, SITE_TEMPLATES } from './lib/siteTemplates'
 import {
   deinlineMarkup,
@@ -2960,6 +2965,72 @@ export function App(): React.ReactElement {
                 setStatus('Updated design tokens in styles/site.css.')
               }
             }}
+            onSaveCmsCollections={(nextCollections, notice) => {
+              const landed = applyDocument(current => ({
+                ...current,
+                manifest: {
+                  ...current.manifest,
+                  cmsCollections: nextCollections,
+                },
+              }))
+              if (landed.ok && notice) setStatus(notice)
+            }}
+            onBindCmsCollection={(collection, options) => {
+              const landed = applyDocument(current => {
+                const existing = current.manifest.cmsCollections ?? []
+                const merged = existing.some(c => c.id === collection.id)
+                  ? existing.map(c => (c.id === collection.id ? collection : c))
+                  : [...existing, collection]
+                const withCms: SiteDocument = {
+                  ...current,
+                  manifest: { ...current.manifest, cmsCollections: merged },
+                }
+                return bindCollectionToPage(withCms, options.page, collection, options)
+              })
+              if (landed.ok) {
+                setSelectedPage(options.page)
+                setStatus(`Bound "${collection.name}" (${options.layout}) onto ${options.page}.`)
+              }
+            }}
+            onGenerateCmsDetailPages={collection => {
+              const landed = applyDocument(current => {
+                const existing = current.manifest.cmsCollections ?? []
+                const merged = existing.some(c => c.id === collection.id)
+                  ? existing.map(c => (c.id === collection.id ? collection : c))
+                  : [...existing, collection]
+                const withCms: SiteDocument = {
+                  ...current,
+                  manifest: { ...current.manifest, cmsCollections: merged },
+                }
+                return generateCollectionDetailPages(withCms, collection)
+              })
+              if (landed.ok) {
+                setStatus(
+                  `Generated ${collection.items.length} static detail page${collection.items.length === 1 ? '' : 's'} for "${collection.name}".`,
+                )
+              }
+            }}
+            onApplyAutoFixIssue={issue => {
+              const landed = applyDocument(current => applyAutoFix(current, issue))
+              if (landed.ok && landed.changed) {
+                setStatus(`Auto-Fixed: ${issue.title}.`)
+              }
+            }}
+            onApplyAllAutoFixes={(page, reads) => {
+              let count = 0
+              const landed = applyDocument(current => {
+                const res = applyAllSafeAutoFixes(current, page, reads)
+                count = res.fixedCount
+                return res.document
+              })
+              if (landed.ok) {
+                setStatus(
+                  count > 0
+                    ? `Auto-Fixed ${count} safe responsive & accessibility issue${count === 1 ? '' : 's'}.`
+                    : 'No remaining safe issues to auto-fix.',
+                )
+              }
+            }}
             onMoveElement={(page, path, direction) => {
               let nextPath = path
               const landed = applyDocument(current => {
@@ -3024,7 +3095,7 @@ export function App(): React.ReactElement {
             onCheckResponsive={async page => {
               const current = documentRef.current
               const out: Record<string, LayoutRead | null> = {}
-              for (const width of [390, 768]) {
+              for (const width of [390, 768, 1280]) {
                 const srcdoc = previewDocument({
                   html: current.pages[page] ?? '',
                   styles: current.styles,
@@ -3033,7 +3104,7 @@ export function App(): React.ReactElement {
                 })
                 const measured = await measurePage(
                   srcdoc,
-                  { width, height: Math.round(width * 1.9), timeoutMs: 4000 },
+                  { width, height: width >= 1200 ? 900 : Math.round(width * 1.9), timeoutMs: 4000 },
                   collectLayout,
                   width,
                 )

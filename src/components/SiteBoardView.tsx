@@ -32,6 +32,7 @@ import { SectionPickerModal } from './SectionPickerModal'
 import { ElementQuickControls } from './ElementQuickControls'
 import { DesignStudioDrawer } from './DesignStudioDrawer'
 import { PreflightAuditDrawer } from './PreflightAuditDrawer'
+import { CollectionsCmsDrawer } from './CollectionsCmsDrawer'
 import { CloudShareDrawer } from './CloudShareDrawer'
 import {
   bindMetricAttr,
@@ -43,6 +44,18 @@ import {
   type LiveDataset,
   type TransformEnvelope,
 } from '@purescience/platform-ui/suite'
+import {
+  applyAllSafeAutoFixes,
+  applyAutoFix,
+  runAutoFixAudit,
+  type AutoFixIssue,
+} from '../lib/autoFixAudit'
+import {
+  bindCollectionToPage,
+  createStarterCmsCollections,
+  type CmsCollection,
+  type CmsLayoutMode,
+} from '../lib/cmsCollections'
 import { runPreflightAudit, type AuditFixAction } from '../lib/preflightAudit'
 import type { DesignTokens } from '../lib/designTokens'
 import type { LayoutRead } from '../lib/responsiveCheck'
@@ -138,6 +151,11 @@ export function SiteBoardView({
   onSetElementSrc,
   onInsertSection,
   onApplyDesignTokens,
+  onSaveCmsCollections,
+  onBindCmsCollection,
+  onGenerateCmsDetailPages,
+  onApplyAutoFixIssue,
+  onApplyAllAutoFixes,
   onMoveElement,
   onDuplicateElement,
   onDeleteElement,
@@ -233,6 +251,14 @@ export function SiteBoardView({
   onSetElementSrc: (page: string, path: string, src: string) => void
   onInsertSection?: (page: string, sectionId: string) => void
   onApplyDesignTokens?: (tokens: DesignTokens) => void
+  onSaveCmsCollections?: (collections: CmsCollection[], notice?: string) => void
+  onBindCmsCollection?: (
+    collection: CmsCollection,
+    options: { page: string; layout: CmsLayoutMode; itemSlug?: string; linkToDetailPages: boolean },
+  ) => void
+  onGenerateCmsDetailPages?: (collection: CmsCollection) => void
+  onApplyAutoFixIssue?: (issue: AutoFixIssue) => void
+  onApplyAllAutoFixes?: (page: string, layoutReads?: Record<string, LayoutRead | null>) => void
   onMoveElement?: (page: string, path: string, direction: 'up' | 'down') => void
   onDuplicateElement?: (page: string, path: string) => void
   onDeleteElement?: (page: string, path: string) => void
@@ -286,6 +312,10 @@ export function SiteBoardView({
   const [questionsOpen, setQuestionsOpen] = useState(false)
   const [sectionPickerOpen, setSectionPickerOpen] = useState(false)
   const [designOpen, setDesignOpen] = useState(false)
+  const [collectionsOpen, setCollectionsOpen] = useState(false)
+  const [localCmsCollections, setLocalCmsCollections] = useState<CmsCollection[]>(() =>
+    createStarterCmsCollections(),
+  )
   const [auditOpen, setAuditOpen] = useState(false)
   const [liveDataOpen, setLiveDataOpen] = useState(false)
   const [liveRefreshSummary, setLiveRefreshSummary] = useState<string | null>(null)
@@ -526,6 +556,43 @@ export function SiteBoardView({
   )
   const showData = siteNeedsData({ pages: document.pages, collections })
 
+  const cmsCollections = useMemo(
+    () =>
+      document.manifest.cmsCollections && document.manifest.cmsCollections.length > 0
+        ? document.manifest.cmsCollections
+        : localCmsCollections,
+    [document.manifest.cmsCollections, localCmsCollections],
+  )
+
+  const handleSaveCmsCollections = useCallback(
+    (next: CmsCollection[], notice?: string) => {
+      setLocalCmsCollections(next)
+      onSaveCmsCollections?.(next, notice)
+    },
+    [onSaveCmsCollections],
+  )
+
+  const handleBindCmsCollection = useCallback(
+    (
+      collection: CmsCollection,
+      options: { page: string; layout: CmsLayoutMode; itemSlug?: string; linkToDetailPages: boolean },
+    ) => {
+      if (onBindCmsCollection) {
+        onBindCmsCollection(collection, options)
+        return
+      }
+      const nextDoc = bindCollectionToPage(document, options.page, collection, options)
+      if (nextDoc.pages[options.page] !== undefined) {
+        onWritePageSource?.(options.page, nextDoc.pages[options.page]!)
+      }
+      if (nextDoc.styles !== document.styles) {
+        onWriteStylesSource?.(nextDoc.styles)
+      }
+      onStatusMessage?.(`Bound "${collection.name}" (${options.layout}) onto ${options.page}.`)
+    },
+    [document, onBindCmsCollection, onStatusMessage, onWritePageSource, onWriteStylesSource],
+  )
+
   const auditReport = useMemo(
     () =>
       runPreflightAudit({
@@ -537,6 +604,52 @@ export function SiteBoardView({
       }),
     [document, selectedPage, findings, material, layoutReads],
   )
+
+  const autoFixReport = useMemo(
+    () =>
+      runAutoFixAudit({
+        document,
+        page: selectedPage,
+        layoutReads,
+      }),
+    [document, selectedPage, layoutReads],
+  )
+
+  // The same blended score the audit drawer leads with, so toolbar and drawer never disagree.
+  const toolbarAuditScore = Math.round((auditReport.score + autoFixReport.score) / 2)
+
+  const handleAutoFixIssue = useCallback(
+    (issue: AutoFixIssue) => {
+      if (onApplyAutoFixIssue) {
+        onApplyAutoFixIssue(issue)
+        return
+      }
+      const patched = applyAutoFix(document, issue)
+      if (patched.pages[selectedPage] !== document.pages[selectedPage]) {
+        onWritePageSource?.(selectedPage, patched.pages[selectedPage]!)
+      }
+      if (patched.styles !== document.styles) {
+        onWriteStylesSource?.(patched.styles)
+      }
+      onStatusMessage?.(`Applied Auto-Fix: ${issue.fixLabel}.`)
+    },
+    [document, onApplyAutoFixIssue, onStatusMessage, onWritePageSource, onWriteStylesSource, selectedPage],
+  )
+
+  const handleAutoFixAll = useCallback(() => {
+    if (onApplyAllAutoFixes) {
+      onApplyAllAutoFixes(selectedPage, layoutReads)
+      return
+    }
+    const res = applyAllSafeAutoFixes(document, selectedPage, layoutReads)
+    if (res.document.pages[selectedPage] !== document.pages[selectedPage]) {
+      onWritePageSource?.(selectedPage, res.document.pages[selectedPage]!)
+    }
+    if (res.document.styles !== document.styles) {
+      onWriteStylesSource?.(res.document.styles)
+    }
+    onStatusMessage?.(`Auto-Fixed ${res.fixedCount} safe issue${res.fixedCount === 1 ? '' : 's'}.`)
+  }, [document, layoutReads, onApplyAllAutoFixes, onStatusMessage, onWritePageSource, onWriteStylesSource, selectedPage])
 
   const handleAuditFix = useCallback(
     (action: AuditFixAction) => {
@@ -573,6 +686,7 @@ export function SiteBoardView({
     questionsOpen ||
     sectionPickerOpen ||
     designOpen ||
+    collectionsOpen ||
     auditOpen ||
     cloudOpen ||
     promise !== null
@@ -1040,11 +1154,21 @@ export function SiteBoardView({
           ) : null}
           <ToolbarButton
             type="button"
+            data-testid="toolbar-collections-btn"
+            data-active={collectionsOpen ? '' : undefined}
+            title="Manage Local Markdown & JSON Collections CMS, page bindings, RSS & sitemap"
+            onClick={() => setCollectionsOpen(true)}
+          >
+            Collections
+          </ToolbarButton>
+          <ToolbarButton
+            type="button"
+            data-testid="toolbar-audit-btn"
             data-active={auditOpen ? '' : undefined}
-            title={`Pre-flight SEO, accessibility and responsive audit (${auditReport.score}/100)`}
+            title={`Pre-flight SEO, accessibility and Desktop/Mobile Auto-Fix audit (${toolbarAuditScore}/100)`}
             onClick={() => setAuditOpen(true)}
           >
-            Audit · {auditReport.score}
+            Audit · <ToolbarScore>{toolbarAuditScore}</ToolbarScore>
           </ToolbarButton>
           <ToolbarButton
             type="button"
@@ -1894,6 +2018,7 @@ export function SiteBoardView({
           onOpenWork={() => setWorkOpen(true)}
           onAddPage={onAddPage}
           onInsertSection={onInsertSection ? () => setSectionPickerOpen(true) : undefined}
+          onOpenCollections={() => setCollectionsOpen(true)}
           onOpenDesign={onApplyDesignTokens ? () => setDesignOpen(true) : undefined}
           onOpenAudit={() => setAuditOpen(true)}
           onOpenCloudShare={() => setCloudOpen(true)}
@@ -1929,9 +2054,33 @@ export function SiteBoardView({
       ) : null}
 
       {!compact ? (
+        <CollectionsCmsDrawer
+          open={collectionsOpen}
+          document={document}
+          pages={pages}
+          selectedPage={selectedPage}
+          collections={cmsCollections}
+          onSaveCollections={handleSaveCmsCollections}
+          onBindCollectionToPage={handleBindCmsCollection}
+          onGenerateDetailPages={collection => {
+            if (onGenerateCmsDetailPages) {
+              onGenerateCmsDetailPages(collection)
+            } else {
+              onStatusMessage?.(`Generated ${collection.items.length} detail pages for "${collection.name}".`)
+            }
+          }}
+          onClose={() => setCollectionsOpen(false)}
+        />
+      ) : null}
+
+      {!compact ? (
         <PreflightAuditDrawer
           open={auditOpen}
           report={auditReport}
+          autoFixReport={autoFixReport}
+          pageHtml={html}
+          styles={document.styles}
+          assets={previews}
           checkingResponsive={checkingResponsive}
           onRunResponsiveCheck={
             onCheckResponsive
@@ -1944,6 +2093,8 @@ export function SiteBoardView({
               : undefined
           }
           onFix={handleAuditFix}
+          onAutoFixIssue={handleAutoFixIssue}
+          onAutoFixAll={handleAutoFixAll}
           onClose={() => setAuditOpen(false)}
         />
       ) : null}
@@ -2638,6 +2789,15 @@ const Head = styled.div.attrs(chrome('toolbar'))`
 const ToolbarButton = styled.button.attrs(chrome('toolbar-control'))`
   && { ${quiet} height: 26px; padding: 0 9px; font-family: inherit; font-weight: 500; }
   ${touchTarget}
+`
+
+/** The audit score in its toolbar button: fixed-width tabular digits, so the toolbar never shifts as it moves. */
+const ToolbarScore = styled.span`
+  display: inline-block;
+  min-width: 3ch;
+  margin-left: -2px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
 `
 
 /** A hairline between the toolbar's status and its actions. */

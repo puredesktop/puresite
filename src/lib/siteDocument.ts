@@ -19,6 +19,7 @@ import {
   SITE_STYLESHEET,
 } from '../constants'
 import type { AssetNote } from './assetNotes'
+import { parseCmsCollectionsManifest, type CmsCollection } from './cmsCollections'
 import type { Collection } from './siteData'
 
 /** Where a page's look comes from, chosen once at scaffold time. */
@@ -84,6 +85,8 @@ export interface SiteManifest {
   look?: string
   /** The brand the stylesheet's brand block came from, and how it got there. */
   brand?: SiteBrand
+  /** Local Markdown/JSON CMS collections authored in PureSite. */
+  cmsCollections?: CmsCollection[]
   published?: PublishedRecord
 }
 
@@ -331,6 +334,7 @@ export function parseSiteManifest(
     const goal = typeof parsed.goal === 'string' ? parsed.goal : undefined
     const published = parsePublished(parsed.published)
     const brand = parseSiteBrand(parsed.brand)
+    const cmsCollections = parseCmsCollectionsManifest(parsed.cmsCollections)
     return {
       title: typeof parsed.title === 'string' ? parsed.title : base.title,
       pages: Array.isArray(parsed.pages)
@@ -358,6 +362,7 @@ export function parseSiteManifest(
         : {}),
       ...(goal ? { goal } : {}),
       ...(brand ? { brand } : {}),
+      ...(cmsCollections ? { cmsCollections } : {}),
       ...(published ? { published } : {}),
     }
   } catch (error) {
