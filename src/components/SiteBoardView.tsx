@@ -634,10 +634,39 @@ export function SiteBoardView({
   // The same blended score the audit drawer leads with, so toolbar and drawer never disagree.
   const toolbarAuditScore = Math.round((auditReport.score + autoFixReport.score) / 2)
 
+  const [remeasurePending, setRemeasurePending] = useState(false)
+  const triggerResponsiveMeasure = useCallback(
+    (targetPage: string, targetHash: string) => {
+      if (!onCheckResponsive) return
+      const gen = ++responsiveCheckGenRef.current
+      setCheckingResponsive(true)
+      void onCheckResponsive(targetPage)
+        .then(reads => {
+          if (responsiveCheckGenRef.current === gen) {
+            setLayoutReadState({ page: targetPage, docHash: targetHash, reads })
+          }
+        })
+        .finally(() => {
+          if (responsiveCheckGenRef.current === gen) {
+            setCheckingResponsive(false)
+          }
+        })
+    },
+    [onCheckResponsive],
+  )
+
+  useEffect(() => {
+    if (!remeasurePending || !onCheckResponsive) return
+    setRemeasurePending(false)
+    triggerResponsiveMeasure(selectedPage, currentDocHash)
+  }, [remeasurePending, onCheckResponsive, selectedPage, currentDocHash, triggerResponsiveMeasure])
+
   const handleAutoFixIssue = useCallback(
     (issue: AutoFixIssue) => {
+      const hadMeasurements = Object.keys(layoutReads).length > 0
       if (onApplyAutoFixIssue) {
         onApplyAutoFixIssue(issue)
+        if (hadMeasurements) setRemeasurePending(true)
         return
       }
       const patched = applyAutoFix(document, issue)
@@ -647,14 +676,17 @@ export function SiteBoardView({
       if (patched.styles !== document.styles) {
         onWriteStylesSource?.(patched.styles)
       }
+      if (hadMeasurements) setRemeasurePending(true)
       onStatusMessage?.(`Applied Auto-Fix: ${issue.fixLabel}.`)
     },
-    [document, onApplyAutoFixIssue, onStatusMessage, onWritePageSource, onWriteStylesSource, selectedPage],
+    [document, layoutReads, onApplyAutoFixIssue, onStatusMessage, onWritePageSource, onWriteStylesSource, selectedPage],
   )
 
   const handleAutoFixAll = useCallback(() => {
+    const hadMeasurements = Object.keys(layoutReads).length > 0
     if (onApplyAllAutoFixes) {
       onApplyAllAutoFixes(selectedPage, layoutReads)
+      if (hadMeasurements) setRemeasurePending(true)
       return
     }
     const res = applyAllSafeAutoFixes(document, selectedPage, layoutReads)
@@ -664,6 +696,7 @@ export function SiteBoardView({
     if (res.document.styles !== document.styles) {
       onWriteStylesSource?.(res.document.styles)
     }
+    if (hadMeasurements) setRemeasurePending(true)
     onStatusMessage?.(`Auto-Fixed ${res.fixedCount} safe issue${res.fixedCount === 1 ? '' : 's'}.`)
   }, [document, layoutReads, onApplyAllAutoFixes, onStatusMessage, onWritePageSource, onWriteStylesSource, selectedPage])
 
@@ -2100,23 +2133,7 @@ export function SiteBoardView({
           checkingResponsive={checkingResponsive}
           onRunResponsiveCheck={
             onCheckResponsive
-              ? () => {
-                  const gen = ++responsiveCheckGenRef.current
-                  const targetPage = selectedPage
-                  const targetHash = currentDocHash
-                  setCheckingResponsive(true)
-                  void onCheckResponsive(targetPage)
-                    .then(reads => {
-                      if (responsiveCheckGenRef.current === gen) {
-                        setLayoutReadState({ page: targetPage, docHash: targetHash, reads })
-                      }
-                    })
-                    .finally(() => {
-                      if (responsiveCheckGenRef.current === gen) {
-                        setCheckingResponsive(false)
-                      }
-                    })
-                }
+              ? () => triggerResponsiveMeasure(selectedPage, currentDocHash)
               : undefined
           }
           onFix={handleAuditFix}

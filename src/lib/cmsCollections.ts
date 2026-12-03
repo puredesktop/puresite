@@ -298,10 +298,12 @@ export function renderSafeMarkdown(markdown: string): string {
       continue
     }
 
-    // Fenced code block
-    const fenceMatch = /^```([a-zA-Z0-9_-]*)\s*$/.exec(trimmed)
+    // Fenced code block (accept any info string like `c++`, `ts title="a"`, etc. so loop always advances)
+    const fenceMatch = /^```([^\n]*)$/.exec(trimmed)
     if (fenceMatch) {
-      const lang = fenceMatch[1] ? ` class="language-${escapeHtml(fenceMatch[1])}"` : ''
+      const langRaw = fenceMatch[1]!.trim().split(/\s+/)[0] ?? ''
+      const safeLang = langRaw.replace(/[^a-zA-Z0-9_-]/g, '')
+      const lang = safeLang ? ` class="language-${escapeHtml(safeLang)}"` : ''
       const codeLines: string[] = []
       i += 1
       while (i < lines.length && !/^```\s*$/.test(lines[i]!.trim())) {
@@ -375,6 +377,10 @@ export function renderSafeMarkdown(markdown: string): string {
     }
     if (paraLines.length) {
       blocks.push(`<p>${renderInlineMarkdown(paraLines.join(' '))}</p>`)
+    } else {
+      // Defensive guarantee: never stall if a line was not claimed by any block matcher.
+      blocks.push(`<p>${renderInlineMarkdown(trimmed)}</p>`)
+      i += 1
     }
   }
 
@@ -1385,6 +1391,20 @@ export function withCmsStyles(css: string): string {
   return `${css.replace(/\s+$/, '')}\n\n${CMS_COLLECTION_CSS}\n`
 }
 
+/** Locate the last real closing tag (`</main>` or `</body>`) outside `<script>`, `<style>`, and comments. */
+function findClosingTagIndexOutsideScripts(html: string, tagName: 'main' | 'body'): number {
+  const tokenRe =
+    /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|(<\/(main|body)\s*>)/gi
+  let lastIdx = -1
+  let m: RegExpExecArray | null
+  while ((m = tokenRe.exec(html)) !== null) {
+    if (m[2] && m[2].toLowerCase() === tagName) {
+      lastIdx = m.index
+    }
+  }
+  return lastIdx
+}
+
 export function bindCollectionToPage(
   document: SiteDocument,
   pagePath: string,
@@ -1410,12 +1430,15 @@ export function bindCollectionToPage(
   let nextHtml: string
   if (existingRe.test(html)) {
     nextHtml = html.replace(existingRe, () => rendered)
-  } else if (/<\/main>/i.test(html)) {
-    nextHtml = html.replace(/<\/main>/i, match => `\n${rendered}\n${match}`)
-  } else if (/<\/body>/i.test(html)) {
-    nextHtml = html.replace(/<\/body>/i, match => `\n${rendered}\n${match}`)
   } else {
-    nextHtml = `${html}\n${rendered}\n`
+    const mainClose = findClosingTagIndexOutsideScripts(html, 'main')
+    const bodyClose = mainClose === -1 ? findClosingTagIndexOutsideScripts(html, 'body') : -1
+    const insertAt = mainClose !== -1 ? mainClose : bodyClose
+    if (insertAt !== -1) {
+      nextHtml = `${html.slice(0, insertAt)}\n${rendered}\n${html.slice(insertAt)}`
+    } else {
+      nextHtml = `${html}\n${rendered}\n`
+    }
   }
 
   return {
@@ -1542,12 +1565,19 @@ function resolveCmsItemPublicUrl(
   if (Object.hasOwn(document.pages, detailPath)) {
     return `${root}/${encodeURIComponent(collection.slug)}/${encodeURIComponent(item.slug)}.html`
   }
-  // Check if any shipped page binds this collection section
-  const marker = `data-cms-collection="${escapeHtml(collection.slug)}"`
+  // Only qualify an item on a bound page if that SPECIFIC item is actually rendered in the page HTML
+  const colMarker = `data-cms-collection="${escapeHtml(collection.slug)}"`
+  const itemAnchorId = `${collection.slug}-${item.slug}`
+  const cardOrRowMarker = `id="${escapeHtml(itemAnchorId)}"`
+  const detailItemMarker = `data-cms-item="${escapeHtml(item.slug)}"`
   for (const [pagePath, html] of Object.entries(document.pages)) {
     if (pagePath.toLowerCase() === '404.html') continue
-    if (html.includes(marker)) {
-      return `${root}${urlPathFor(pagePath)}#${encodeURIComponent(`${collection.slug}-${item.slug}`)}`
+    if (!html.includes(colMarker)) continue
+    if (html.includes(cardOrRowMarker)) {
+      return `${root}${urlPathFor(pagePath)}#${encodeURIComponent(itemAnchorId)}`
+    }
+    if (html.includes(detailItemMarker)) {
+      return `${root}${urlPathFor(pagePath)}`
     }
   }
   if (onlyEmittedPages) return null
@@ -1583,7 +1613,10 @@ export function generateRssXml(
 
   const itemsXml = entries
     .map(({ collection, item, link }) => {
-      const descText = item.summary || item.body.replace(/\s+/g, ' ').trim().slice(0, 240)
+      // HTML-escape plain-text descriptions before XML serialization so RSS readers that render
+      // `<description>` as HTML after XML decoding cannot interpret raw markup as active HTML.
+      const rawDesc = item.summary || item.body.replace(/\s+/g, ' ').trim().slice(0, 240)
+      const safeHtmlDesc = escapeHtml(rawDesc)
       const tags = Array.isArray(item.fields.tags) ? item.fields.tags : []
       const categories = [collection.name, ...tags]
         .filter(Boolean)
@@ -1594,7 +1627,7 @@ export function generateRssXml(
       <link>${escapeXmlStrict(link)}</link>
       <guid isPermaLink="true">${escapeXmlStrict(link)}</guid>
       <pubDate>${escapeXmlStrict(toRfc822Date(item.publishedAt))}</pubDate>
-      <description>${escapeXmlStrict(descText)}</description>
+      <description>${escapeXmlStrict(safeHtmlDesc)}</description>
 ${categories}
     </item>`
     })

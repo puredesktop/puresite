@@ -60,7 +60,7 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
     </main>
   </body>
 </html>`
-    doc.styles += `\n@media (min-width: 900px) { .legacy-box { width: 640px; } }\n.legacy-box { width: 640px; }\n`
+    doc.styles += `\n@media (min-width: 900px) { .legacy-box { width: 640px; } }\n.legacy-box { width: 640px; border-width: 400px; max-width: 720px; }\n`
 
     const before = runAutoFixAudit({ document: doc, page: 'index.html' })
     const overflowIssues = before.issues.filter(i => i.category === 'horizontal-overflow')
@@ -73,9 +73,10 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
     expect(fixed.pages['index.html']).toContain('max-width: 100%')
     expect(fixed.pages['index.html']).toContain('class="ps-table-scroll"')
     expect(fixed.styles).toContain(AUTOFIX_CSS_START)
-    // Desktop @media (min-width: 900px) rule stays untouched while base rule becomes fluid
+    // Desktop @media (min-width: 900px) rule stays untouched while base rule becomes fluid; border-width untouched
     expect(fixed.styles).toContain('@media (min-width: 900px) { .legacy-box { width: 640px; } }')
     expect(fixed.styles).toContain('width: min(640px, 100%)')
+    expect(fixed.styles).toContain('border-width: 400px')
   })
 
   it('detects and 1-click auto-fixes WCAG color contrast failures (design tokens + inline styles)', () => {
@@ -85,7 +86,7 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
       ground: '#ffffff',
       ink: '#b5b5b5',
       inkSoft: '#c8c8c8',
-    })
+    }) + `\n.dark-card { background: #111111; }\n`
     doc.pages['index.html'] = `<!DOCTYPE html>
 <html lang="en">
   <head><meta charset="utf-8" /><title>Contrast Test</title><link rel="stylesheet" href="styles/site.css" /></head>
@@ -94,6 +95,9 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
       <p style="color: #9e9e9e; background-color: #ffffff;">Low contrast normal text</p>
       <div style="background-color: rgb(20, 23, 26); padding: 12px;">
         <p style="color: #ffffff;">Light text on dark ancestor card passes</p>
+      </div>
+      <div class="dark-card">
+        <p style="color: #ffffff;">White text on CSS-classed dark card is never wrongly recolored</p>
       </div>
       <h2 style="color: #888888; background-color: #ffffff; font-size: 28px; font-weight: 700;">Passing large heading</h2>
       <h2 style="color: #cccccc; background-color: #ffffff; font-size: 28px; font-weight: 700;">Failing large heading</h2>
@@ -122,7 +126,7 @@ describe('Desktop (1280px) / Mobile (390px) Responsive & Accessibility Auto-Fix 
   <head><meta charset="utf-8" /><title>Alt Test</title><link rel="stylesheet" href="styles/site.css" /></head>
   <body>
     <main>
-      <img src="assets/zurich-studio-interior.jpg" />
+      <img src="assets/zurich-studio-interior.jpg" data-note="contains alt=fake inside value" />
       <img src="assets/team-portrait.png" alt="" />
       <img src="assets/chart.png" alt="IMG_0042.png" />
       <img src="assets/divider.svg" alt="" role="presentation" />

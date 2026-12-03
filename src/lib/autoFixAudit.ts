@@ -322,15 +322,63 @@ function parseBgFromDecls(decls: Map<string, string>): InheritedBg {
   return rgb ? { kind: 'color', rgb } : { kind: 'unknown' }
 }
 
+interface ParsedTagAttr {
+  name: string
+  value: string | null
+  start: number
+  end: number
+}
+
+/** Quote-aware attribute tokenizer over a single opening tag `<tag ...>` so values are never re-parsed. */
+function tokenizeTagAttributes(tag: string): ParsedTagAttr[] {
+  const attrs: ParsedTagAttr[] = []
+  const openMatch = /^<[a-zA-Z][a-zA-Z0-9-]*/.exec(tag)
+  if (!openMatch) return attrs
+  const closeIdx = tag.endsWith('/>') ? tag.length - 2 : tag.endsWith('>') ? tag.length - 1 : tag.length
+  let i = openMatch[0].length
+
+  while (i < closeIdx) {
+    while (i < closeIdx && /\s/.test(tag[i]!)) i += 1
+    if (i >= closeIdx) break
+    const start = i
+    while (i < closeIdx && !/[\s=/>]/.test(tag[i]!)) i += 1
+    if (i === start) {
+      i += 1
+      continue
+    }
+    const name = tag.slice(start, i).toLowerCase()
+    while (i < closeIdx && /\s/.test(tag[i]!)) i += 1
+    let value: string | null = null
+    if (i < closeIdx && tag[i] === '=') {
+      i += 1
+      while (i < closeIdx && /\s/.test(tag[i]!)) i += 1
+      if (i < closeIdx && (tag[i] === '"' || tag[i] === "'")) {
+        const quote = tag[i]!
+        i += 1
+        const valStart = i
+        while (i < closeIdx && tag[i] !== quote) i += 1
+        value = tag.slice(valStart, i)
+        if (i < closeIdx && tag[i] === quote) i += 1
+      } else {
+        const valStart = i
+        while (i < closeIdx && !/[\s>]/.test(tag[i]!)) i += 1
+        value = tag.slice(valStart, i)
+      }
+    }
+    attrs.push({ name, value, start, end: i })
+  }
+  return attrs
+}
+
 function getAttr(tag: string, name: string): string | null {
-  const re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>/]+))`, 'i')
-  const m = re.exec(tag)
-  if (!m) return null
-  return m[1] ?? m[2] ?? m[3] ?? ''
+  const target = name.toLowerCase()
+  const found = tokenizeTagAttributes(tag).find(a => a.name === target)
+  return found ? (found.value ?? '') : null
 }
 
 function hasAttr(tag: string, name: string): boolean {
-  return new RegExp(`(?:^|\\s)${name}(?:\\s*=|\\s|>|\\/)`, 'i').test(tag)
+  const target = name.toLowerCase()
+  return tokenizeTagAttributes(tag).some(a => a.name === target)
 }
 
 function parseStyleDeclarations(style: string): Map<string, string> {
@@ -351,18 +399,28 @@ function serializeStyleDeclarations(map: Map<string, string>): string {
 
 function setTagAttribute(tag: string, name: string, value: string): string {
   const escaped = escapeHtml(value)
-  const attrRe = new RegExp(`(\\s)${name}\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>/]+)`, 'i')
-  if (attrRe.test(tag)) {
-    return tag.replace(attrRe, `$1${name}="${escaped}"`)
-  }
-  const bareRe = new RegExp(`(\\s)${name}(?=\\s|>|\\/)`, 'i')
-  if (bareRe.test(tag)) {
-    return tag.replace(bareRe, `$1${name}="${escaped}"`)
+  const target = name.toLowerCase()
+  const existing = tokenizeTagAttributes(tag).find(a => a.name === target)
+  if (existing) {
+    return `${tag.slice(0, existing.start)}${name}="${escaped}"${tag.slice(existing.end)}`
   }
   return tag.replace(/\s*\/?>$/, match => ` ${name}="${escaped}"${match}`)
 }
 
-function scanOpenTags(html: string): MatchedTag[] {
+/** Collect CSS class names that explicitly declare a `background` or `background-color` rule in styles. */
+function collectClassesWithCssBackground(css: string): Set<string> {
+  const classes = new Set<string>()
+  for (const rule of scanNonDesktopCssRules(css)) {
+    const cleanBody = rule.body.replace(/\/\*[\s\S]*?\*\//g, '')
+    if (!/(?:^|;)\s*background(?:-color)?\s*:/i.test(cleanBody)) continue
+    for (const m of rule.selector.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+      classes.add(m[1]!)
+    }
+  }
+  return classes
+}
+
+function scanOpenTags(html: string, bgClasses?: ReadonlySet<string>): MatchedTag[] {
   const tags: MatchedTag[] = []
   const counts = new Map<string, number>()
   const stack: Array<{ tagName: string; bg: InheritedBg }> = []
@@ -374,7 +432,7 @@ function scanOpenTags(html: string): MatchedTag[] {
     return null
   }
 
-  // Skip HTML comments and <script>/<style> bodies while tracking open/close tags for inherited inline bg
+  // Skip HTML comments and <script>/<style> bodies while tracking open/close tags for inherited bg
   const tokenRe =
     /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<(\/?)([a-z][a-z0-9-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi
   let m: RegExpExecArray | null
@@ -395,7 +453,13 @@ function scanOpenTags(html: string): MatchedTag[] {
     counts.set(tagName, occ + 1)
     const selfClosing = /\/\s*>$/.test(m[0]) || VOID_TAGS.has(tagName)
     const decls = parseStyleDeclarations(getAttr(m[0], 'style') ?? '')
-    const ownBg = parseBgFromDecls(decls)
+    let ownBg = parseBgFromDecls(decls)
+    if (ownBg === null && bgClasses && bgClasses.size > 0) {
+      const classList = (getAttr(m[0], 'class') ?? '').split(/\s+/).filter(Boolean)
+      if (classList.some(cls => bgClasses.has(cls))) {
+        ownBg = { kind: 'unknown' }
+      }
+    }
     const inheritedBg = ownBg ?? effectiveAncestorBg()
     tags.push({
       tagName,
@@ -432,11 +496,12 @@ function parsePx(raw: string | undefined): number | null {
 
 function parseFontSizePx(raw: string | undefined): number | undefined {
   if (!raw) return undefined
-  const m = /^(\d+(?:\.\d+)?)(px|pt|rem|em)$/i.exec(raw.trim().replace(/\s*!important$/i, ''))
+  // Only absolute px/pt units guarantee large-text eligibility without knowing ancestor font-size.
+  const m = /^(\d+(?:\.\d+)?)(px|pt)$/i.exec(raw.trim().replace(/\s*!important$/i, ''))
   if (!m) return undefined
   const val = Number(m[1])
   const unit = m[2]!.toLowerCase()
-  return unit === 'px' ? val : unit === 'pt' ? (val * 4) / 3 : val * 16
+  return unit === 'px' ? val : (val * 4) / 3
 }
 
 const FILENAME_ALT_RE =
@@ -680,7 +745,8 @@ export function runAutoFixAudit(input: {
   const styles = document.styles ?? ''
   const issues: AutoFixIssue[] = []
   const tokens = readDesignTokens(styles)
-  const openTags = scanOpenTags(html)
+  const bgClasses = collectClassesWithCssBackground(styles)
+  const openTags = scanOpenTags(html, bgClasses)
 
   // ── 1. HORIZONTAL OVERFLOW (390px Mobile & 1280px Desktop) ────────────────
   for (const tag of openTags) {
@@ -1054,9 +1120,8 @@ export function runAutoFixAudit(input: {
 // ── 1-Click Auto-Fix Transformations ────────────────────────────────────────
 
 const AUTOFIX_SAFETY_CSS = `${AUTOFIX_CSS_START}
-html, body {
-  max-width: 100%;
-  overflow-x: clip;
+*, *::before, *::after {
+  box-sizing: border-box;
 }
 img, video, iframe, svg {
   max-width: 100%;
@@ -1111,10 +1176,12 @@ function patchCssOversizedRule(
     candidates.find(r => r.selector === selectorHint && /(?:^|;)\s*(?:min-)?width\s*:\s*(\d+(?:\.\d+)?)px\b/i.test(r.body))
   if (!target) return withAutoFixSafetyCss(css)
   let nextBody = target.body.replace(
-    /(min-)?width\s*:\s*(\d+(?:\.\d+)?)px/gi,
-    (_wm, minPrefix: string | undefined, px: string) => {
+    /(^|;)(\s*)(min-)?width\s*:\s*(\d+(?:\.\d+)?)px/gi,
+    (_wm, boundary: string, ws: string, minPrefix: string | undefined, px: string) => {
       if (Number(px) <= 360) return _wm
-      return minPrefix ? 'min-width: 0; max-width: 100%' : `width: min(${px}px, 100%); max-width: 100%`
+      return minPrefix
+        ? `${boundary}${ws}min-width: 0; max-width: 100%`
+        : `${boundary}${ws}width: min(${px}px, 100%); max-width: 100%`
     },
   )
   if (!/max-width\s*:\s*100%/i.test(nextBody)) {

@@ -259,6 +259,28 @@ describe('Local Markdown / JSON Collections CMS', () => {
     expect(unemittedRss).not.toContain('<item>')
 
     expect(escapeXmlStrict('ok\uFFFE\uFFFF')).toBe('ok')
+
+    // Round 2 regressions: `c++` fenced code block never stalls; binding ignores `</main>` inside <script>;
+    // single-item detail binding only exposes that item in RSS; RSS description double-escapes raw HTML
+    const cppHtml = renderSafeMarkdown('```c++\nint main() { return 0; }\n```')
+    expect(cppHtml).toContain('<pre class="ps-cms-code"><code class="language-c">int main() { return 0; }</code></pre>')
+
+    const scriptDoc = createDefaultSiteDocument()
+    scriptDoc.pages['index.html'] = `<!DOCTYPE html><html lang="en"><body><script>const s = "</main>";</script><main><h1>Hi</h1></main></body></html>`
+    const boundDetail = bindCollectionToPage(scriptDoc, 'index.html', blog, {
+      layout: 'detail',
+      itemSlug: originalSlugs[0],
+    })
+    expect(boundDetail.pages['index.html']).toContain('<script>const s = "</main>";</script>')
+    expect(boundDetail.pages['index.html'].indexOf('data-cms-collection="blog"')).toBeGreaterThan(
+      boundDetail.pages['index.html'].indexOf('</script>'),
+    )
+
+    const partialRss = generateRssXml(boundDetail, [blog], 'https://studio.example.org', {
+      onlyEmittedPages: true,
+    })
+    expect(partialRss).toContain(blog.items[0]!.title)
+    expect(partialRss).not.toContain(blog.items[1]!.title)
   })
 
   it('binds cards, list, and detail views into PureSite pages idempotently and generates detail pages', () => {
@@ -326,7 +348,7 @@ describe('Local Markdown / JSON Collections CMS', () => {
     expect(rss).toContain('<rss version="2.0"')
     expect(rss).toContain('<title>AT&amp;T &lt;Studio&gt; &quot;Docs&quot;</title>')
     expect(rss).toContain('<title>Tom &amp; Jerry &lt;v2&gt; &quot;Edition&quot; &apos;Alpha&apos;</title>')
-    expect(rss).toContain('Checks ]]&gt; &amp; &lt;xml&gt;')
+    expect(rss).toContain('Checks ]]&amp;gt; &amp;amp; &amp;lt;xml&amp;gt;')
     expect(rss).toContain('<category>R&amp;D</category>')
     expect(rss).toContain('<category>&lt;tag&gt;</category>')
     expect(rss).not.toContain('\u0007')
